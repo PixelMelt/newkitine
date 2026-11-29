@@ -1,6 +1,6 @@
 # 49. Shares and downloads can live on WebDAV
 
-Status: Accepted (refines ADR 0046)
+Status: Accepted (refines ADR 0046; refined by ADR 0052)
 Nicotine+: Diverges: Nicotine+ shares and downloads local files only and always reads audio attributes; local storage with fast scan off keeps its behaviour
 
 ## Context

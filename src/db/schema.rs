@@ -24,6 +24,12 @@ const TABLES: &[&str] = &[
         timestamp BIGINT NOT NULL,
         KEY idx_target (kind, target, id)
     )",
+    "CREATE TABLE IF NOT EXISTS chat_read_marks (
+        kind ENUM('private','room') NOT NULL,
+        target VARCHAR(190) NOT NULL,
+        message_id BIGINT UNSIGNED NOT NULL,
+        PRIMARY KEY (kind, target)
+    )",
     "CREATE TABLE IF NOT EXISTS user_lists (
         list ENUM('buddy','banned','ignored','chat','room','ip_ban') NOT NULL,
         username VARCHAR(190) NOT NULL,
@@ -85,10 +91,26 @@ const TABLES: &[&str] = &[
 ];
 
 pub async fn init_schema(pool: &MySqlPool) {
+    let read_mark_tables: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.tables
+         WHERE table_schema = DATABASE() AND table_name = 'chat_read_marks'",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("look up the read mark table");
     for statement in TABLES {
         sqlx::query(statement)
             .execute(pool)
             .await
             .expect("create table");
+    }
+    if read_mark_tables == 0 {
+        sqlx::query(
+            "INSERT INTO chat_read_marks (kind, target, message_id)
+             SELECT kind, target, MAX(id) FROM chat_messages GROUP BY kind, target",
+        )
+        .execute(pool)
+        .await
+        .expect("mark the existing chat history as read");
     }
 }

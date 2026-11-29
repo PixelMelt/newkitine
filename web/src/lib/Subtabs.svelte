@@ -19,6 +19,15 @@
   }
 
   let strip;
+  let known = new Set();
+
+  $: follow(items);
+
+  function follow(list) {
+    const ids = new Set(list.map((item) => item.id));
+    for (const id of known) if (!ids.has(id)) forget(tab, id);
+    known = ids;
+  }
 
   async function stripKey(event, item) {
     if (event.key === 'ArrowLeft') step(-1, false);

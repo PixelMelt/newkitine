@@ -82,6 +82,14 @@ impl WebDav {
         })
     }
 
+    pub fn base_url(&self) -> &str {
+        self.endpoint.base.as_str()
+    }
+
+    pub async fn check(&self) -> io::Result<()> {
+        self.stat(b"/").await.map(drop)
+    }
+
     fn url(&self, path: &[u8]) -> Url {
         let mut encoded = self.endpoint.base.path().trim_end_matches('/').to_owned();
         for segment in path.split(|byte| *byte == b'/').skip(1) {
@@ -285,5 +293,15 @@ mod tests {
         );
         let root = WebDav::new("http://127.0.0.1:8080", "u", "p").unwrap();
         assert_eq!(root.absolute(b"/a\\b"), "http://127.0.0.1:8080/a%5Cb");
+    }
+
+    #[tokio::test]
+    async fn check_passes_on_a_reachable_root_and_fails_on_a_missing_one() {
+        let fake = super::super::fake::Fake::start().await;
+        let client = fake.client();
+        assert_eq!(client.base_url(), fake.url);
+        client.check().await.unwrap();
+        let missing = WebDav::new(&format!("{}missing/", fake.url), "user", "pass").unwrap();
+        assert!(missing.check().await.is_err());
     }
 }

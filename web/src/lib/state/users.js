@@ -1,7 +1,7 @@
-import { writable } from 'svelte/store';
+import { writable, get } from 'svelte/store';
 
 import { act } from '../act.js';
-import { get as apiGet } from '../api.js';
+import { get as apiGet, post } from '../api.js';
 import { report } from './session.js';
 
 export const buddies = writable(new Map());
@@ -10,8 +10,33 @@ export const ignored = writable([]);
 export const userInfos = writable(new Map());
 export const browses = writable(new Map());
 export const ipBans = writable([]);
-export const browseFailure = writable(null);
 export const browseLoad = writable(null);
+export const profileRequests = writable(new Map());
+export const browseRequests = writable(new Map());
+
+const setRequest = (store, username, failed) =>
+	store.update((all) => new Map(all).set(username, { failed }));
+const dropRequest = (store, username) =>
+	store.update((all) => new Map([...all].filter(([name]) => name !== username)));
+
+export const dropProfileRequest = (username) => dropRequest(profileRequests, username);
+export const dropBrowseRequest = (username) => dropRequest(browseRequests, username);
+
+export function requestProfile(username) {
+	setRequest(profileRequests, username, null);
+	return act(() => post(`/users/${encodeURIComponent(username)}/info`), {
+		failed: `Profile of ${username} not requested`,
+		where: (text) => setRequest(profileRequests, username, text),
+	});
+}
+
+export function requestBrowse(username) {
+	setRequest(browseRequests, username, null);
+	return act(() => post(`/users/${encodeURIComponent(username)}/browse`), {
+		failed: `Share list of ${username} not requested`,
+		where: (text) => setRequest(browseRequests, username, text),
+	});
+}
 
 export const loadIpBans = () =>
 	act(() => apiGet('/ip_bans'), {
@@ -30,8 +55,16 @@ export function applySnapshot(msg) {
 	buddies.set(new Map(msg.buddies.map((b) => [b.username, b])));
 	banned.set(msg.banned);
 	ignored.set(msg.ignored);
-	browses.set(new Map(Object.entries(msg.browses)));
-	userInfos.set(new Map(msg.user_infos.map((info) => [info.username, info])));
+	const loaded = new Map(Object.entries(msg.browses));
+	const infos = new Map(msg.user_infos.map((info) => [info.username, info]));
+	browses.set(loaded);
+	userInfos.set(infos);
+	profileRequests.update(
+		(all) => new Map([...all].filter(([name, request]) => request.failed || infos.has(name))),
+	);
+	browseRequests.update(
+		(all) => new Map([...all].filter(([name, request]) => request.failed || !loaded.has(name))),
+	);
 }
 
 export const handlers = {
@@ -43,14 +76,28 @@ export const handlers = {
 	ignored: (msg) => ignored.set(msg.users),
 	user_info: (msg) => {
 		userInfos.update((map) => map.set(msg.info.username, msg.info));
+		if (msg.info.received && get(profileRequests).get(msg.info.username)?.failed === null) {
+			dropProfileRequest(msg.info.username);
+		}
 	},
-	user_info_removed: (msg) => userInfos.update(removeKey(msg.username)),
+	user_info_removed: (msg) => {
+		userInfos.update(removeKey(msg.username));
+		dropProfileRequest(msg.username);
+	},
 	browse_loaded: (msg) => {
 		browses.update((map) => map.set(msg.username, msg.received_at));
+		dropBrowseRequest(msg.username);
 		browseLoad.set({ username: msg.username });
 	},
-	browse_removed: (msg) => browses.update(removeKey(msg.username)),
-	browse_failed: (msg) => browseFailure.set({ username: msg.username }),
+	browse_removed: (msg) => {
+		browses.update(removeKey(msg.username));
+		dropBrowseRequest(msg.username);
+	},
+	browse_failed: (msg) => {
+		if (get(browseRequests).has(msg.username)) {
+			setRequest(browseRequests, msg.username, `${msg.username} did not send a share list`);
+		}
+	},
 	folder_request_failed: (msg) => {
 		report.error(`${msg.username} did not send the contents of "${msg.directory}"`);
 	},

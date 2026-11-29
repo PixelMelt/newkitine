@@ -2,11 +2,10 @@
   import { get, post } from '../lib/api.js';
   import { loadIpBans } from '../lib/stores.js';
   import { act } from '../lib/act.js';
-  import { persisted } from '../lib/persisted.js';
   import {
     formatSize, formatSpeed, formatCount, formatDateTime, baseName, plural,
   } from '../lib/format.js';
-  import { route, openUserInfo } from '../lib/ui.js';
+  import { route, go, openUserInfo } from '../lib/ui.js';
   import { openMenuAt } from '../lib/menu.js';
   import { userMenu } from '../lib/usermenu.js';
   import { numeric } from '../lib/columns.js';
@@ -22,7 +21,6 @@
   ];
   const COUNTRY_ROWS = 10;
 
-  const view = persisted('statistics.view', 'overview', (v) => VIEWS.some(([id]) => id === v));
   const count = (key, label, width = 84) => ({
     key, label, width, align: 'end', desc: true,
     text: (r) => (r[key] === null ? '' : formatCount(r[key])), sortValue: (r) => r[key] ?? -1,
@@ -94,7 +92,9 @@
     loadVerdicts();
   }
 
-  $: if ($route.tab === 'statistics') refresh();
+  $: view = VIEWS.some(([id]) => id === $route.items.statistics) ? $route.items.statistics : 'overview';
+  $: onStatistics = $route.tab === 'statistics';
+  $: if (onStatistics) refresh();
   $: waiting = failure ? '' : 'Loading statistics…';
   $: maxWeekday = transfers ? Math.max(1, ...transfers.weekday_uploads) : 1;
   $: countries = peers ? countryRows(peers.countries) : [];
@@ -145,7 +145,7 @@
 
 <div class="toolbar">
   {#each VIEWS as [id, label]}
-    <button class:active={$view === id} aria-pressed={$view === id} on:click={() => view.set(id)}>
+    <button class:active={view === id} aria-pressed={view === id} on:click={() => go('statistics', id)}>
       {label}
     </button>
   {/each}
@@ -154,7 +154,7 @@
   {#if failure}<span class="notice">{failure}</span>{/if}
 </div>
 
-{#if $view === 'overview'}
+{#if view === 'overview'}
   {#if transfers && peers}
   <div class="scroll page">
     <h3>Totals</h3>
@@ -200,20 +200,20 @@
   {:else}
     <p class="hint">{waiting}</p>
   {/if}
-{:else if $view === 'files'}
+{:else if view === 'files'}
   <DataTable
     id="stats-files" label="Top uploaded files" rows={transfers ? transfers.top_files : []} loading={!transfers}
     key={(f) => f.virtual_path} columns={fileColumns} primary
     copyText={(f) => f.virtual_path} empty="Nothing has been uploaded yet."
   />
-{:else if $view === 'recipients'}
+{:else if view === 'recipients'}
   <DataTable
     id="stats-recipients" label="Top upload recipients" rows={transfers ? transfers.top_users : []} loading={!transfers}
     key={(u) => u.username} columns={recipientColumns} primary typeahead={(u) => u.username}
     copyText={(u) => u.username} empty="Nothing has been uploaded yet."
     onactivate={openProfile} onmenu={userRowMenu}
   />
-{:else if $view === 'verdicts'}
+{:else if view === 'verdicts'}
   <p class="hint">
     Peers judged abusive or leech by client filtering. Clearing a verdict lifts the restriction and
     resets the peer's counters, so they are judged again from scratch. Adding one as a buddy

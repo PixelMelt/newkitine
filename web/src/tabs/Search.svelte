@@ -157,11 +157,21 @@
     ]);
   }
 
+  function closeAll() {
+    const open = [...$searches];
+    act(() => Promise.all(open.map((search) => del(`/searches/${search.token}`))), {
+      failed: 'Searches not closed',
+      done: `Closed ${plural(open.length, 'search', 'searches')}`,
+    });
+  }
+
   function tabMenu(event, id) {
     const search = $searches.find((s) => String(s.token) === id);
     openMenu(event, [
       { label: 'Search Again', action: () => startSearch(scopeOf(search)) },
       { label: 'Copy Search Term', action: () => copy(search.query, 'search term') },
+      { sep: true },
+      { label: 'Close All Searches', action: closeAll },
       { sep: true },
       { label: 'Close Search', action: () => closeSearch(id) },
     ]);
@@ -336,4 +346,6 @@
     onmenu={rowMenu}
     onedge={focusQuery}
   />
+{:else if !$searches.length}
+  <p class="hint">No open searches.</p>
 {/if}

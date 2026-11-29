@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
@@ -74,7 +74,27 @@ impl SettingsUpdate {
 }
 
 pub(crate) fn router() -> Router<Arc<App>> {
-    Router::new().route("/api/settings", get(get_settings).put(put_settings))
+    Router::new()
+        .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/webdav/test", post(test_webdav))
+}
+
+async fn test_webdav(State(app): State<Arc<App>>) -> impl IntoResponse {
+    let Some(webdav) = app.settings.webdav() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "no WebDAV server is configured" })),
+        )
+            .into_response();
+    };
+    match webdav.check().await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": error.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn get_settings(State(app): State<Arc<App>>) -> Json<SettingsPayload> {

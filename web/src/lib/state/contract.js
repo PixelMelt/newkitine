@@ -106,9 +106,16 @@ const searchResponseView = shape({
 	files: list(searchFileView),
 });
 
+const searchMode = shape({ mode: oneOf('global', 'buddies', 'rooms', 'user') });
+const searchScope = (v, path) =>
+	searchMode(v, path) ??
+	(v.mode === 'rooms' ? str(v.room, `${path}.room`) : null) ??
+	(v.mode === 'user' ? str(v.user, `${path}.user`) : null);
+
 const searchView = shape({
 	token: num,
 	query: str,
+	scope: searchScope,
 	results: list(searchResponseView),
 });
 
@@ -218,7 +225,7 @@ const settingsPayload = {
 	settings: publicSettings,
 	locked: list(str),
 	gluetun: bool,
-	webdav: bool,
+	webdav: nullable(str),
 };
 
 const events = {
@@ -248,6 +255,7 @@ const events = {
 	private_message: shape({ rev: num, username: str, message: chatMessage }),
 	chat_opened: shape({ rev: num, username: str }),
 	chat_closed: shape({ rev: num, username: str }),
+	read_mark: shape({ rev: num, kind: oneOf('private', 'room'), target: str, message_id: num }),
 	room_message: shape({ rev: num, room: str, message: chatMessage }),
 	room_list: shape({ rev: num, rooms: list(roomEntry) }),
 	room_joined: shape({ rev: num, room: str, users: list(roomUserView) }),

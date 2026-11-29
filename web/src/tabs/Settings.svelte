@@ -1,9 +1,10 @@
 <script>
   import { onDestroy, tick } from 'svelte';
-  import { settings, status, previewTheme } from '../lib/stores.js';
+  import { settings, status, downloads, previewTheme } from '../lib/stores.js';
   import { route, go, noAutofill } from '../lib/ui.js';
   import { put, post } from '../lib/api.js';
   import { act } from '../lib/act.js';
+  import { plural } from '../lib/format.js';
   import { onEnter, hasCommand } from '../lib/keys.js';
   import NumberField from '../lib/NumberField.svelte';
 
@@ -19,6 +20,7 @@
     ['ui', 'Appearance'],
   ];
   const NO_LIMIT = '0 means no limit.';
+  const localShares = (d) => d.share_storage === 'local';
   const fields = {
     network: [
       { h: 'Network' },
@@ -31,30 +33,40 @@
     ],
     shares: [
       { h: 'Shared Folders' },
-      { storage: 'share_storage', label: 'Storage' },
+      { storage: 'share_storage', label: 'Storage', paths: 'shares' },
+      { custom: 'shares', keys: ['shares'] },
+      { custom: 'share_filters', keys: ['share_filters'] },
+      { h: 'Scanning' },
+      { custom: 'rescan' },
       {
-        check: 'fast_scan', label: 'Fast scan',
-        hint: 'Lists files without reading them, so peers see no bitrate or duration. Required for WebDAV.',
+        check: 'fast_scan', label: 'Fast scan', when: localShares,
+        hint: 'Lists files without reading them, so peers see no bitrate or duration.',
       },
-      { custom: 'shares', keys: ['shares', 'share_filters'] },
       {
-        check: 'scan_on_startup', label: 'Rescan shares on startup',
-        hint: 'Local shares load the last scan from cache at startup either way; turn this on to also walk the shared folders on every start. WebDAV shares are listed on every start regardless.',
+        check: 'scan_on_startup', label: 'Rescan shares on startup', when: localShares,
+        hint: 'The last scan loads from cache at startup either way; turn this on to also walk the shared folders on every start.',
+      },
+      {
+        aside: 'WebDAV files are listed without being read, so peers see no bitrate or duration. The folders are listed again on every start.',
+        when: (d) => d.share_storage === 'webdav',
       },
       { check: 'rescan_daily', label: 'Rescan shares every day' },
-      { number: 'rescan_hour_utc', label: 'Daily rescan hour', min: 0, max: 23, unit: ':00 UTC' },
+      {
+        number: 'rescan_hour_utc', label: 'Daily rescan hour', min: 0, max: 23, unit: ':00 UTC',
+        when: (d) => d.rescan_daily,
+      },
     ],
     downloads: [
       { h: 'Downloads' },
-      { storage: 'download_storage', label: 'Storage' },
+      { storage: 'download_storage', label: 'Storage', paths: 'downloads' },
+      { text: 'download_dir', long: true, label: 'Download folder' },
       {
-        text: 'download_dir', long: true,
-        label: (d) => (d.download_storage === 'webdav' ? 'WebDAV download folder' : 'Download folder'),
+        text: 'incomplete_dir', long: true, label: 'Unfinished downloads folder',
+        placeholder: (d) => `${d.download_dir}${/(^|\/)$/.test(d.download_dir) ? '' : '/'}incomplete`,
       },
       {
-        text: 'incomplete_dir', long: true,
-        label: (d) => (d.download_storage === 'webdav' ? 'WebDAV unfinished folder' : 'Unfinished files folder'),
-        placeholder: (d) => `${d.download_dir}${/(^|\/)$/.test(d.download_dir) ? '' : '/'}incomplete`,
+        aside: 'A WebDAV download cannot resume: after a retry or a restart the file starts over.',
+        when: (d) => d.download_storage === 'webdav',
       },
       { number: 'download_limit_kbps', label: 'Download speed limit', min: 0, unit: 'KiB/s', hint: NO_LIMIT },
       { check: 'download_username_subfolders', label: 'Put finished downloads in a subfolder named after the uploader' },
@@ -119,7 +131,8 @@
     ['webdav', 'WebDAV'],
   ];
   const NO_WEBDAV =
-    'To use WebDAV, add a [webdav] section with url, username and password to the config file or set NEWKITINE_WEBDAV_URL, then restart.';
+    'WebDAV is not set up. Add a [webdav] section with url, username and password to the config file, or set NEWKITINE_WEBDAV_URL, then restart.';
+  const LOCAL_DISK = "the Newkitine server's own disk";
   let draft = null;
   let version = 0;
   let baseline = null;
@@ -132,6 +145,7 @@
   let savedAt = null;
   let discarded = null;
   let testStatus = null;
+  let webdavStatus = null;
 
   function payloadOf(source, filtersText, dropped) {
     const payload = {
@@ -144,8 +158,15 @@
     return payload;
   }
 
+  function pinWebdavScan(target) {
+    if (target.share_storage !== 'webdav') return;
+    target.fast_scan = true;
+    target.scan_on_startup = false;
+  }
+
   function adopt(server) {
     draft = { ...structuredClone(server), password: '' };
+    pinWebdavScan(draft);
     shareFiltersText = draft.share_filters.join('\n');
     removed = new Set();
     baseline = structuredClone(payloadOf(draft, shareFiltersText, removed));
@@ -159,6 +180,10 @@
       draft[key] = structuredClone(server[key]);
       baseline[key] = structuredClone(server[key]);
     }
+    pinWebdavScan(draft);
+    pinWebdavScan(baseline);
+    draft = draft;
+    baseline = baseline;
   }
 
   const isDirty = () =>
@@ -177,7 +202,24 @@
     }),
   );
 
-  $: page = pages.some(([id]) => id === $route.items.settings) ? $route.items.settings : 'network';
+  $: page = pages.some(([id]) => id === $route.items.preferences) ? $route.items.preferences : 'network';
+  $: shown = draft ? fields[page].filter((f) => !f.when || f.when(draft)) : [];
+  $: unfinished = Object.values($downloads).filter((t) => t.status !== 'finished').length;
+  $: placeOf = (storage) => (storage === 'webdav' ? $settings.webdav : LOCAL_DISK);
+  $: switchNote = (f) => {
+    if (draft[f.storage] === baseline[f.storage]) return '';
+    if (f.paths === 'shares') {
+      return draft.shares.length
+        ? `The folders below keep their paths and will now be read on ${placeOf(draft[f.storage])}. Check each one before saving.`
+        : '';
+    }
+    return (
+      `The folders below keep their paths and will now be used on ${placeOf(draft[f.storage])}. Check both before saving.` +
+      (unfinished
+        ? ` The switch is refused until the ${plural(unfinished, 'unfinished download')} ${unfinished === 1 ? 'is' : 'are'} finished or cleared.`
+        : '')
+    );
+  };
   $: locked = new Set($settings.locked);
   $: lockNote = (key) =>
     key === 'listen_port' && $settings.gluetun
@@ -226,14 +268,14 @@
     await tick();
     const halfShare = Boolean(newShare.virtual_name.trim()) !== Boolean(newShare.path.trim());
     if (halfShare) {
-      go('settings', 'shares');
+      go('preferences', 'shares');
       saveError = 'Not saved: finish or clear the new share row first.';
       return false;
     }
     addShare();
     const badField = Object.keys(invalid).find((key) => invalid[key]);
     if (badField) {
-      go('settings', pages.find(([id]) => keysOf(id).includes(badField))[0]);
+      go('preferences', pages.find(([id]) => keysOf(id).includes(badField))[0]);
       saveError = 'Not saved: fix the outlined number first.';
       return false;
     }
@@ -250,8 +292,9 @@
         const owner = pages.find(([id]) =>
           keysOf(id).some((key) => new RegExp(`\\b${key}\\b`).test(error.message)),
         );
-        if (owner) go('settings', owner[0]);
-        else if (/\bshare (name|filter)\b/.test(error.message)) go('settings', 'shares');
+        if (owner) go('preferences', owner[0]);
+        else if (/\bshare (name|filter)\b/.test(error.message)) go('preferences', 'shares');
+        else if (/\bdownload storage\b/.test(error.message)) go('preferences', 'downloads');
       },
     });
     saving = false;
@@ -279,8 +322,17 @@
     });
   }
 
+  function testWebdav() {
+    webdavStatus = null;
+    act(() => post('/webdav/test'), {
+      failed: 'WebDAV server not reached',
+      where: (text) => (webdavStatus = { message: text, failed: true }),
+      then: () => (webdavStatus = { message: 'The WebDAV server answered.', failed: false }),
+    });
+  }
+
   function windowKey(event) {
-    if ($route.tab !== 'settings' || !hasCommand(event) || event.key.toLowerCase() !== 's') return;
+    if ($route.tab !== 'preferences' || !hasCommand(event) || event.key.toLowerCase() !== 's') return;
     event.preventDefault();
     save();
   }
@@ -290,7 +342,7 @@
     const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: pages.length - 1 }[event.key];
     if (next === undefined || next < 0 || next >= pages.length) return;
     event.preventDefault();
-    go('settings', pages[next][0]);
+    go('preferences', pages[next][0]);
   }
 
   function beforeUnload(event) {
@@ -316,7 +368,7 @@
             role="option"
             aria-selected={page === id}
             class:selected={page === id}
-            on:mousedown={() => go('settings', id)}
+            on:mousedown={() => go('preferences', id)}
           >
             {label}
           </div>
@@ -327,9 +379,11 @@
     <div class="main">
       <div class="scroll settings-page">
         {#key version}
-        {#each fields[page] as f (f)}
+        {#each shown as f (f)}
           {#if f.h}
             <h3>{f.h}</h3>
+          {:else if f.aside}
+            <div class="form-row check"><span class="hint">{f.aside}</span></div>
           {:else if f.note}
             <p class="hint">{f.note}</p>
           {:else if f.check}
@@ -345,19 +399,32 @@
               <label for="set-{f.storage}">{f.label}</label>
               <div class="control">
                 <select id="set-{f.storage}" value={draft[f.storage]}
-                  on:change={(event) => (draft[f.storage] = event.currentTarget.value)}>
+                  on:change={(event) => {
+                    draft[f.storage] = event.currentTarget.value;
+                    pinWebdavScan(draft);
+                  }}>
                   {#each storages as [id, label]}
                     <option value={id} disabled={id === 'webdav' && !$settings.webdav}>{label}</option>
                   {/each}
                 </select>
-                {#if !$settings.webdav}<span class="hint">{NO_WEBDAV}</span>
-                {:else if draft[f.storage] === 'webdav'}<span class="hint">Paths are on the WebDAV server and start with /.</span>{/if}
+                {#if draft[f.storage] === 'webdav'}
+                  <button type="button" on:click={testWebdav}>Test Connection</button>
+                  {#if webdavStatus}
+                    <span class={webdavStatus.failed ? 'notice' : 'hint'}>{webdavStatus.message}</span>
+                  {/if}
+                  <span class="hint below">Paths are on {$settings.webdav} and start with /.</span>
+                {:else}
+                  <span class="hint below">
+                    Paths are on {LOCAL_DISK}.{#if !$settings.webdav} {NO_WEBDAV}{/if}
+                  </span>
+                {/if}
+                {#if switchNote(f)}<span class="notice below">{switchNote(f)}</span>{/if}
               </div>
             </div>
           {:else if f.text || f.number}
             {@const key = f.text ?? f.number}
             <div class="form-row">
-              <label for="set-{key}">{typeof f.label === 'function' ? f.label(draft) : f.label}</label>
+              <label for="set-{key}">{f.label}</label>
               <div class="control">
                 {#if f.number}
                   <NumberField id="set-{key}" min={f.min} max={f.max ?? null} unit={f.unit ?? ''}
@@ -381,9 +448,11 @@
               </div>
             </div>
           {:else if f.custom === 'shares'}
-            <table class="editor">
+            <div class="form-row wide">
+            <span id="set-shares">Folders</span>
+            <table class="editor" aria-labelledby="set-shares">
               <thead>
-                <tr><th>Name shown to others</th><th class="grow">{draft.share_storage === 'webdav' ? 'Folder on the WebDAV server' : 'Folder on the server'}</th><th>Buddies only</th><th></th></tr>
+                <tr><th>Name shown to others</th><th class="grow">Folder</th><th>Buddies only</th><th></th></tr>
               </thead>
               <tbody>
                 {#each draft.shares as share}
@@ -409,6 +478,8 @@
                 </tr>
               </tfoot>
             </table>
+            </div>
+          {:else if f.custom === 'rescan'}
             <div class="form-row">
               <span></span>
               <div class="control">
@@ -419,11 +490,12 @@
                 <span class="hint">Saving share or exclusion changes starts a full rescan.</span>
               </div>
             </div>
+          {:else if f.custom === 'share_filters'}
             <div class="form-row">
               <label for="set-share-filters">Excluded names</label>
               <div class="control">
                 <textarea {...noAutofill} id="set-share-filters" rows="4" bind:value={shareFiltersText}
-                  placeholder="Thumbs.db&#10;desktop.ini"></textarea>
+                  placeholder="Thumbs.db"></textarea>
                 <span class="hint">One exact file or folder name per line.</span>
               </div>
             </div>

@@ -439,8 +439,15 @@ impl SettingsState {
             settings: self.effective().into(),
             locked: self.locked.clone(),
             gluetun: self.gluetun_enabled,
-            webdav: self.webdav.is_some(),
+            webdav: self
+                .webdav
+                .as_ref()
+                .map(|webdav| webdav.base_url().to_owned()),
         }
+    }
+
+    fn webdav(&self) -> Option<&WebDav> {
+        self.webdav.as_ref()
     }
 
     fn webdav_for(&self, setting: &str) -> Result<WebDav, String> {

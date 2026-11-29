@@ -2,10 +2,11 @@ import { get, writable } from 'svelte/store';
 
 import { isRecord } from './persisted.js';
 import { openChat } from './state/chat.js';
+import { userInfos, browses, requestProfile, requestBrowse } from './state/users.js';
 
 const TABS = [
-	'search', 'downloads', 'uploads', 'browse', 'user', 'chat', 'rooms',
-	'interests', 'buddies', 'statistics', 'settings',
+	'search', 'downloads', 'uploads', 'browse', 'profiles', 'chat', 'rooms',
+	'interests', 'buddies', 'statistics', 'preferences',
 ];
 
 const STORAGE_KEY = 'route';
@@ -94,8 +95,14 @@ export function openPrivateChat(username) {
 	openChat(username);
 	go('chat', username);
 }
-export const openBrowse = (username, folder = null) => go('browse', username, folder);
-export const openUserInfo = (username) => go('user', username);
+export function openBrowse(username, folder = null) {
+	if (!get(browses).has(username)) requestBrowse(username);
+	go('browse', username, folder);
+}
+export function openUserInfo(username) {
+	if (!get(userInfos).has(username)) requestProfile(username);
+	go('profiles', username);
+}
 
 export const noAutofill = {
 	autocomplete: 'off',

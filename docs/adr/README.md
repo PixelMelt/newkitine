@@ -29,7 +29,7 @@ The Soulseek library moved to [libsoulseek](https://github.com/PixelMelt/libsoul
 | [0017](0017-missing-config-handling.md) | Missing default config loads defaults; missing explicit config panics | Accepted | No counterpart |
 | [0018](0018-resource-bounds-are-explicit-constants-not-configuration.md) | Resource bounds are explicit constants, not configuration | Accepted (library half moved to libsoulseek ADR 0011) | No counterpart |
 | [0019](0019-terminal-transfers-stay-in-projection.md) | Terminal transfers stay in the projection until the user clears them | Accepted | Matches Nicotine+ |
-| [0020](0020-chat-history-has-two-owners-the-database-and-the-browser.md) | Chat history has two owners: the database and the browser | Accepted | No counterpart |
+| [0020](0020-chat-history-has-two-owners-the-database-and-the-browser.md) | Chat history has two owners: the database and the browser | Accepted (refined by ADR 0051) | No counterpart |
 | [0021](0021-tabs-stay-mounted-hidden-with-display-none.md) | Tabs stay mounted, hidden with display:none | Accepted | No counterpart |
 | [0022](0022-projection-payload-serialization.md) | Bounded projection payloads serialize under the lock; unbounded ones are Arc | Accepted | No counterpart |
 | 0023 | Download placement runs on a blocking worker with a Placing phase | Moved to [libsoulseek ADR 0012](https://github.com/PixelMelt/libsoulseek/blob/master/docs/adr/0012-download-placement-on-blocking-worker.md) | No counterpart |
@@ -51,12 +51,14 @@ The Soulseek library moved to [libsoulseek](https://github.com/PixelMelt/libsoul
 | 0039 | The share walk follows symlinks and skips colliding paths | Moved to [libsoulseek ADR 0025](https://github.com/PixelMelt/libsoulseek/blob/master/docs/adr/0025-the-share-walk-follows-symlinks-and-skips-colliding-paths.md) | Matches: Nicotine+ follows symlinks and skips already-shared decoded paths |
 | [0040](0040-the-client-actor-owns-outgoing-search-state.md) | The projection follows the client actor's search state | Accepted (library half moved to libsoulseek ADR 0026) | Matches: Nicotine+ shows a wish's results on the first match and keeps a search open after its wish is removed |
 | 0041 | Download recovery resumes recoverable failures only | Moved to [libsoulseek ADR 0027](https://github.com/PixelMelt/libsoulseek/blob/master/docs/adr/0027-download-recovery-resumes-recoverable-failures-only.md) | Diverges: Nicotine+ re-enqueues every failed download when its uploader comes online |
-| [0042](0042-the-url-owns-location.md) | The URL owns location in the web UI | Accepted | No counterpart |
+| [0042](0042-the-url-owns-location.md) | The URL owns location in the web UI | Accepted (refined by ADR 0051) | No counterpart |
 | [0043](0043-every-mutating-call-reports-its-outcome.md) | Every mutating call in the web UI reports its outcome through one wrapper | Accepted | No counterpart |
 | 0044 | Client commands are closures run on the actor | Moved to [libsoulseek ADR 0028](https://github.com/PixelMelt/libsoulseek/blob/master/docs/adr/0028-client-commands-are-closures-run-on-the-actor.md) | No counterpart |
 | [0045](0045-the-soulseek-library-lives-in-libsoulseek.md) | The Soulseek library lives in libsoulseek | Accepted | No counterpart |
 | [0046](0046-settings-build-the-local-storage-and-replace-it-on-change.md) | Settings build the local storage and replace it on change | Accepted (refines ADR 0032; refined by ADR 0049) | No counterpart |
 | [0047](0047-newkitine-writes-the-profile-description.md) | newkitine writes the profile description | Accepted (supersedes ADR 0032 in part) | Matches: Nicotine+ owns profile text and banned-user wording |
 | [0048](0048-transfer-totals-live-in-memory-and-count-delivered-bytes.md) | Transfer totals live in memory and count delivered bytes | Accepted (supersedes ADR 0036 in part) | No counterpart |
-| [0049](0049-shares-and-downloads-can-live-on-webdav.md) | Shares and downloads can live on WebDAV | Accepted (refines ADR 0046) | Diverges: Nicotine+ shares and downloads local files only and always reads audio attributes |
+| [0049](0049-shares-and-downloads-can-live-on-webdav.md) | Shares and downloads can live on WebDAV | Accepted (refines ADR 0046; refined by ADR 0052) | Diverges: Nicotine+ shares and downloads local files only and always reads audio attributes |
 | [0050](0050-a-full-search-stops-taking-responses-at-the-network.md) | A full search stops taking responses at the network | Accepted | Matches: Nicotine+ calls `remove_allowed_token` once a search shows `max_displayed_results` |
+| [0051](0051-state-every-browser-must-agree-on-lives-on-the-server.md) | State every browser must agree on lives on the server | Accepted (refines ADR 0020 and ADR 0042) | No counterpart |
+| [0052](0052-the-settings-payload-names-the-webdav-server.md) | The settings payload names the WebDAV server | Accepted (refines ADR 0049) | No counterpart |

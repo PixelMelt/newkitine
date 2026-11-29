@@ -1,6 +1,6 @@
 # 20. Chat history has two owners: the database and the browser
 
-Status: Accepted
+Status: Accepted (refined by ADR 0051)
 Nicotine+: No counterpart
 
 ## Context

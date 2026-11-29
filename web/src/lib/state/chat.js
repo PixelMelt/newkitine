@@ -14,10 +14,18 @@ export const rooms = writable({ available: [], joined: new Map() });
 export const chatPartners = writable([]);
 export const conversations = writable(new Map());
 export const drafts = persisted('drafts', {}, isRecord);
-const readMarks = persisted('readMarks', {}, isRecord);
+const readMarks = writable({});
 
 export const roomKey = (name) => `room:${name}`;
 export const chatKey = (username) => `chat:${username}`;
+
+const KINDS = { chat: 'private', room: 'room' };
+const keyOf = { private: chatKey, room: roomKey };
+
+function addressOf(key) {
+	const colon = key.indexOf(':');
+	return { kind: KINDS[key.slice(0, colon)], target: key.slice(colon + 1) };
+}
 
 const wholeWord = (word) =>
 	new RegExp(
@@ -55,32 +63,37 @@ function merge(key, incoming, limit) {
 	});
 }
 
-let firstVisit = Object.keys(get(readMarks)).length === 0;
-
-function seedReadMark(key, messages, read) {
-	readMarks.update((marks) =>
-		key in marks ? marks : { ...marks, [key]: read && messages.length ? messages.at(-1).id : 0 },
-	);
+function advanceReadMark(key, id) {
+	readMarks.update((marks) => (marks[key] >= id ? marks : { ...marks, [key]: id }));
 }
 
-export function markRead(key) {
+const savingMarks = new Map();
+
+export async function markRead(key) {
 	const messages = get(conversations).get(key);
-	if (!messages?.length) return;
+	const marks = get(readMarks);
+	if (!messages?.length || !(key in marks)) return;
 	const last = messages.at(-1).id;
-	if (get(readMarks)[key] !== last) readMarks.update((marks) => ({ ...marks, [key]: last }));
+	if (marks[key] >= last || savingMarks.get(key) >= last) return;
+	savingMarks.set(key, last);
+	const saved = await act(() => post('/read_marks', { ...addressOf(key), message_id: last }), {
+		failed: 'Read position not saved',
+	});
+	if (savingMarks.get(key) === last) savingMarks.delete(key);
+	if (saved && key in get(readMarks)) advanceReadMark(key, last);
 }
 
 async function loadRoomHistory(name) {
 	const data = await apiGet(`/rooms/${encodeURIComponent(name)}/messages?limit=${ROOM_HISTORY}`);
 	if (!get(rooms).joined.has(name)) return;
-	seedReadMark(roomKey(name), data.messages, true);
+	advanceReadMark(roomKey(name), data.read_mark);
 	merge(roomKey(name), data.messages, ROOM_MESSAGE_LIMIT);
 }
 
-async function loadChatHistory(username, read = true) {
+async function loadChatHistory(username) {
 	const data = await apiGet(`/chats/${encodeURIComponent(username)}?limit=${CHAT_HISTORY}`);
 	if (!get(chatPartners).includes(username)) return;
-	seedReadMark(chatKey(username), data.messages, read);
+	advanceReadMark(chatKey(username), data.read_mark);
 	merge(chatKey(username), data.messages, CHAT_MESSAGE_LIMIT);
 }
 
@@ -106,6 +119,7 @@ function dropConversation(key) {
 		map.delete(key);
 		return map;
 	});
+	readMarks.update(({ [key]: _dropped, ...rest }) => rest);
 }
 
 function forgetChat(username) {
@@ -136,7 +150,7 @@ export function leaveRoom(room) {
 export function sendMessage(key, where) {
 	const text = (get(drafts)[key] ?? '').trim();
 	if (!text) return Promise.resolve(false);
-	const [kind, target] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
+	const { kind, target } = addressOf(key);
 	const path =
 		kind === 'room'
 			? `/rooms/${encodeURIComponent(target)}/messages`
@@ -163,24 +177,25 @@ export function applySnapshot(msg) {
 		for (const key of map.keys()) if (!open.has(key)) map.delete(key);
 		return map;
 	});
+	readMarks.update((marks) =>
+		Object.fromEntries(Object.entries(marks).filter(([key]) => open.has(key))),
+	);
 	for (const name of joined.keys()) loadRoomHistory(name);
-	for (const username of msg.chat_partners) loadChatHistory(username, firstVisit);
-	firstVisit = false;
+	for (const username of msg.chat_partners) loadChatHistory(username);
 }
 
 export const handlers = {
 	private_message: (msg) => {
-		const key = chatKey(msg.username);
-		if (addPartner(msg.username)) {
-			readMarks.update((marks) => (key in marks ? marks : { ...marks, [key]: 0 }));
-			loadChatHistory(msg.username);
-		}
-		merge(key, [msg.message], CHAT_MESSAGE_LIMIT);
+		if (addPartner(msg.username)) loadChatHistory(msg.username);
+		merge(chatKey(msg.username), [msg.message], CHAT_MESSAGE_LIMIT);
 	},
 	chat_opened: (msg) => {
 		if (addPartner(msg.username)) loadChatHistory(msg.username);
 	},
 	chat_closed: (msg) => forgetChat(msg.username),
+	read_mark: (msg) => {
+		advanceReadMark(keyOf[msg.kind](msg.target), msg.message_id);
+	},
 	room_message: (msg) => merge(roomKey(msg.room), [msg.message], ROOM_MESSAGE_LIMIT),
 	room_list: (msg) => {
 		rooms.update((r) => ({ ...r, available: msg.rooms }));

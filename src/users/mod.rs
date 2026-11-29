@@ -4,7 +4,7 @@ mod http;
 pub use db::load_notes;
 pub(super) use http::router;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use base64::Engine;
@@ -72,6 +72,7 @@ pub struct UsersState {
     user_infos: HashMap<String, UserInfoView>,
     info_counter: u64,
     browses: HashMap<String, BrowseView>,
+    browse_requests: HashSet<String>,
 }
 
 impl UsersState {
@@ -138,6 +139,20 @@ impl UsersState {
             evicted.push(oldest);
         }
         evicted
+    }
+
+    fn request_browse(&mut self, username: &str) {
+        self.browse_requests.insert(username.to_owned());
+    }
+
+    fn close_browse(&mut self, username: &str) -> bool {
+        let requested = self.browse_requests.remove(username);
+        let loaded = self.browses.remove(username).is_some();
+        requested || loaded
+    }
+
+    fn close_info(&mut self, username: &str) -> bool {
+        self.user_infos.remove(username).is_some()
     }
 
     fn insert_buddy(&mut self, username: &str) -> BuddyView {
@@ -301,26 +316,39 @@ pub async fn shared_file_list(
         .chain(private_shares.iter())
         .map(|folder| folder.files.len())
         .sum();
-    behavior::browse_received(app, &username, file_count as u32).await;
-    let mut data = app.projection.write();
-    let received_at = now();
-    let evicted = data.users.insert_browse(BrowseView {
-        username: username.clone(),
-        folders: Arc::new(shares),
-        private_folders: Arc::new(private_shares),
-        received_at,
-    });
-    for username in evicted {
-        data.broadcast(AppEvent::BrowseRemoved { username });
+    {
+        let mut data = app.projection.write();
+        if data.users.browse_requests.remove(&username) {
+            let received_at = now();
+            let evicted = data.users.insert_browse(BrowseView {
+                username: username.clone(),
+                folders: Arc::new(shares),
+                private_folders: Arc::new(private_shares),
+                received_at,
+            });
+            for username in evicted {
+                data.broadcast(AppEvent::BrowseRemoved { username });
+            }
+            data.broadcast(AppEvent::BrowseLoaded {
+                username: username.clone(),
+                received_at,
+            });
+        }
     }
-    data.broadcast(AppEvent::BrowseLoaded {
-        username,
-        received_at,
-    });
+    behavior::browse_received(app, &username, file_count as u32).await;
+}
+
+pub fn browse_failed(app: &App, username: &str) {
+    let mut data = app.projection.write();
+    if data.users.browse_requests.remove(username) {
+        data.broadcast(AppEvent::BrowseFailed {
+            username: username.to_owned(),
+        });
+    }
 }
 
 pub fn user_info_received(app: &App, received: UserInfoReceived) {
-    open_info(app, &received.username, |info| {
+    publish_info(app, &received.username, |info| {
         info.received = true;
         info.description = received.description;
         info.picture_base64 = received
@@ -427,6 +455,32 @@ mod tests {
         assert_eq!(interests.interests_liked, vec!["jazz".to_string()]);
         assert!(!interests.received);
         assert!(state.update_info("stranger", |_| {}).is_none());
+    }
+
+    #[test]
+    fn closing_a_browse_drops_the_list_and_its_pending_request() {
+        let mut state = UsersState::default();
+        state.request_browse("pending");
+        assert!(state.close_browse("pending"));
+        assert!(!state.browse_requests.contains("pending"));
+        state.insert_browse(browse("loaded", 1));
+        assert!(state.close_browse("loaded"));
+        assert!(!state.browses.contains_key("loaded"));
+        assert!(!state.close_browse("stranger"));
+    }
+
+    #[test]
+    fn replies_to_a_closed_profile_are_dropped() {
+        let mut state = UsersState::default();
+        state.touch_info("peer", |_| {});
+        assert!(state.close_info("peer"));
+        assert!(!state.close_info("peer"));
+        assert!(
+            state
+                .update_info("peer", |info| info.received = true)
+                .is_none()
+        );
+        assert!(state.info("peer").is_none());
     }
 
     #[test]
