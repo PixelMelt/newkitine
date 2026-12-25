@@ -8,7 +8,7 @@ use soulseek::types::{TransferDirection, TransferId};
 
 use crate::settings::PublicSettings;
 
-use super::chat::{ChatMessage, RoomEntry, RoomUserView, RoomsView};
+use super::chat::{ChatMessage, ConversationKind, RoomEntry, RoomUserView, RoomsView};
 use super::interests::InterestsView;
 use super::search::{SearchResponseView, SearchView};
 use super::session::Status;
@@ -99,6 +99,11 @@ pub enum AppEvent {
     ChatClosed {
         username: String,
     },
+    ReadMark {
+        kind: ConversationKind,
+        target: String,
+        message_id: u64,
+    },
     RoomMessage {
         room: String,
         message: ChatMessage,
@@ -135,7 +140,7 @@ pub struct SettingsPayload {
     pub settings: PublicSettings,
     pub locked: Vec<&'static str>,
     pub gluetun: bool,
-    pub webdav: bool,
+    pub webdav: Option<String>,
 }
 
 #[derive(Serialize)]

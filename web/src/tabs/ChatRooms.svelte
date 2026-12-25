@@ -3,7 +3,8 @@
     rooms, conversations, unread, roomKey, joinRoom, leaveRoom, status, ignored,
   } from '../lib/stores.js';
   import { route, go, openUserInfo, noAutofill } from '../lib/ui.js';
-  import { copy } from '../lib/act.js';
+  import { post } from '../lib/api.js';
+  import { act, copy } from '../lib/act.js';
   import {
     plural, fold, formatCount, formatSpeed, countryFlag, countryName,
   } from '../lib/format.js';
@@ -91,9 +92,20 @@
     leaveRoom(room);
   }
 
+  function leaveAll() {
+    const joined = [...joinedNames];
+    act(() => Promise.all(joined.map((room) => post('/rooms/leave', { room }))), {
+      failed: 'Rooms not left',
+      done: `Left ${plural(joined.length, 'room')}`,
+      action: { label: 'Rejoin', run: () => joined.forEach(joinRoom) },
+    });
+  }
+
   function tabMenu(event, room) {
     openMenu(event, [
       { label: 'Copy Room Name', action: () => copy(room, 'room name') },
+      { sep: true },
+      { label: 'Leave All Rooms', action: leaveAll },
       { sep: true },
       { label: 'Leave Room', action: () => leave(room) },
     ]);
@@ -119,7 +131,7 @@
     on:input={() => (listRequested = true)}
     on:keydown={onEnter(() => join(roomName.trim()))}
   />
-  <button on:click={() => join(roomName.trim())}>Join</button>
+  <button on:click={() => join(roomName.trim())}>Join Room</button>
   <button
     class:active={showList}
     aria-pressed={showList}

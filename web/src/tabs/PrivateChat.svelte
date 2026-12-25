@@ -9,6 +9,7 @@
   import { onEnter } from '../lib/keys.js';
   import { openMenu } from '../lib/menu.js';
   import { userMenu } from '../lib/usermenu.js';
+  import { compareNames } from '../lib/sort.js';
   import Subtabs from '../lib/Subtabs.svelte';
   import MessageLog from '../lib/MessageLog.svelte';
   import Composer from '../lib/Composer.svelte';
@@ -17,9 +18,10 @@
   let strip;
   let log;
 
+  $: partners = [...$chatPartners].sort(compareNames);
   $: wanted = $route.items.chat;
-  $: selected = wanted ? ($chatPartners.includes(wanted) ? wanted : null) : ($chatPartners[0] ?? null);
-  $: items = $chatPartners.map((partner) => ({
+  $: selected = wanted ? (partners.includes(wanted) ? wanted : null) : (partners[0] ?? null);
+  $: items = partners.map((partner) => ({
     id: partner,
     label: partner,
     unread: $unread.has(chatKey(partner)),
@@ -38,11 +40,11 @@
   }
 
   function closeAll() {
-    const partners = [...$chatPartners];
-    act(() => Promise.all(partners.map((user) => del(`/chats/${encodeURIComponent(user)}`))), {
+    const open = [...partners];
+    act(() => Promise.all(open.map((user) => del(`/chats/${encodeURIComponent(user)}`))), {
       failed: 'Chats not closed',
-      done: `Closed ${plural(partners.length, 'chat')}`,
-      action: { label: 'Undo', run: () => partners.forEach(openChat) },
+      done: `Closed ${plural(open.length, 'chat')}`,
+      action: { label: 'Undo', run: () => open.forEach(openChat) },
     });
   }
 
@@ -59,7 +61,7 @@
 
 <div class="toolbar">
   <input {...noAutofill}
-    placeholder="Start chat with…"
+    placeholder="Open chat with…"
     bind:value={newUser}
     on:keydown={onEnter(openNew)}
   />
@@ -82,9 +84,10 @@
     messages={$conversations.get(chatKey(selected)) ?? []}
     self={$status.username}
     active={$route.tab === 'chat'}
+    senderMenu={(e, sender) => openMenu(e, userMenu(sender, { current: 'chat' }))}
     bind:this={log}
   />
   <Composer key={chatKey(selected)} placeholder="Message {selected}…" onsent={() => log.toBottom()} />
-{:else}
+{:else if !partners.length}
   <p class="hint">No open chats.</p>
 {/if}

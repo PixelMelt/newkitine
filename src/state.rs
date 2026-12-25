@@ -6,6 +6,7 @@ use sqlx::MySqlPool;
 
 use super::behavior::Behavior;
 use super::geo::Geo;
+use super::lidarr::Lidarr;
 use super::profile::Profile;
 use super::projection::Projection;
 use super::pushover::Notifier;
@@ -31,5 +32,6 @@ pub struct App {
     pub stats: StatsSink,
     pub behavior: Behavior,
     pub pushover: Notifier,
+    pub lidarr: Lidarr,
     pub list_mutation: tokio::sync::Mutex<()>,
 }

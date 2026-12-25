@@ -439,8 +439,15 @@ impl SettingsState {
             settings: self.effective().into(),
             locked: self.locked.clone(),
             gluetun: self.gluetun_enabled,
-            webdav: self.webdav.is_some(),
+            webdav: self
+                .webdav
+                .as_ref()
+                .map(|webdav| webdav.base_url().to_owned()),
         }
+    }
+
+    fn webdav(&self) -> Option<&WebDav> {
+        self.webdav.as_ref()
     }
 
     fn webdav_for(&self, setting: &str) -> Result<WebDav, String> {
@@ -512,6 +519,19 @@ impl SettingsState {
                 incomplete_dir,
                 subfolders,
             )?)),
+        }
+    }
+
+    pub fn local_download_dir(&self) -> Result<PathBuf, String> {
+        let settings = self.effective();
+        match settings.download_storage {
+            Storage::Local => std::path::absolute(&settings.download_dir).map_err(|error| {
+                format!(
+                    "cannot resolve download_dir {}: {error}",
+                    settings.download_dir
+                )
+            }),
+            Storage::WebDav => Err("Lidarr can only import from local download storage".into()),
         }
     }
 

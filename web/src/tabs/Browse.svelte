@@ -1,18 +1,20 @@
 <script>
   import { tick } from 'svelte';
   import {
-    browses, browseFailure, browseLoad, downloadIndex, transferKey, queueDownloads, link,
-    report,
+    browses, browseLoad, browseRequests, requestBrowse, dropBrowseRequest, downloadIndex,
+    transferKey, queueDownloads, link, report,
   } from '../lib/stores.js';
-  import { route, go, openBrowse, noAutofill, focusPane } from '../lib/ui.js';
+  import { route, go, forget, openBrowse, noAutofill, focusPane } from '../lib/ui.js';
   import { shortState } from '../lib/transferStatus.js';
-  import { get, post } from '../lib/api.js';
+  import { get, post, del } from '../lib/api.js';
   import { act, copy } from '../lib/act.js';
   import { formatSize, plural } from '../lib/format.js';
   import { onEnter } from '../lib/keys.js';
-  import { openMenuAt, copyPaths } from '../lib/menu.js';
+  import { openMenu, openMenuAt, copyPaths } from '../lib/menu.js';
   import { userMenu } from '../lib/usermenu.js';
   import { numeric, quality, length } from '../lib/columns.js';
+  import { compareNames } from '../lib/sort.js';
+  import Subtabs from '../lib/Subtabs.svelte';
   import DataTable from '../lib/DataTable.svelte';
   import Tree from '../lib/Tree.svelte';
 
@@ -32,9 +34,9 @@
   let listing = null;
   let loadedAt = 0;
   let summary = null;
-  let request = null;
   let fileSelection = new Set();
   let pendingFolder = null;
+  let strip;
 
   const encode = encodeURIComponent;
   const stateOf = (index, file) =>
@@ -68,8 +70,14 @@
     const folder = $route.folder;
     tick().then(() => folder !== selectedDir && revealFolder(viewing, folder));
   }
-  $: if (viewing && loadedAt && !$browses.has(viewing)) reset();
-  $: failRequest($browseFailure);
+  $: if (viewing && loadedAt && !$browses.has(viewing)) {
+    const gone = viewing;
+    reset();
+    forget('browse', gone);
+  }
+  $: names = [...new Set([...$browses.keys(), ...$browseRequests.keys()])].sort(compareNames);
+  $: items = names.map((name) => ({ id: name, label: name }));
+  $: request = viewing ? ($browseRequests.get(viewing) ?? null) : null;
   $: visible = flatten(tree, expanded, '', 0);
   function reset() {
     loadedAt = 0;
@@ -106,7 +114,6 @@
     tree = Object.create(null);
     if (!(await loadChildren(user, ''))) return;
     treeLoaded = true;
-    request = null;
     for (const path of reopen) {
       if (user === viewing) await loadChildren(user, path);
     }
@@ -174,40 +181,53 @@
     }
   }
 
-  function failRequest(failure) {
-    if (failure?.username === viewing && request) {
-      request = { failed: `${viewing} did not send a share list` };
-    }
-  }
-
-  async function requestList(user) {
-    browseFailure.set(null);
-    request = { failed: null };
-    await act(() => post(`/users/${encode(user)}/browse`), {
-      failed: `Share list of ${user} not requested`,
-      where: (text) => user === viewing && (request = { ...request, failed: text }),
-    });
-  }
-
   function openUser(target, folder) {
     viewing = target;
     pendingFolder = folder;
     filter = '';
-    request = null;
     reset();
-    if (!target) return;
-    username = target;
-    if ($browses.has(target)) {
+    if (target && $browses.has(target)) {
       loadedAt = $browses.get(target);
       loadTree(target, folder);
-    } else requestList(target);
+    }
   }
 
   function submit() {
     const target = username.trim();
     if (!target) return;
-    if (target === viewing && !treeLoaded) requestList(target);
-    else openBrowse(target);
+    openBrowse(target);
+    username = '';
+  }
+
+  function close(name) {
+    strip.leave(name, viewing);
+    act(() => del(`/users/${encode(name)}/browse`), {
+      failed: `Share list of ${name} not closed`,
+      then: () => dropBrowseRequest(name),
+      done: `Closed share list of ${name}`,
+      action: { label: 'Undo', run: () => openBrowse(name) },
+    });
+  }
+
+  function closeAll() {
+    const open = [...names];
+    forget('browse', viewing);
+    const closeOne = (name) =>
+      del(`/users/${encode(name)}/browse`).then(() => dropBrowseRequest(name));
+    act(() => Promise.all(open.map(closeOne)), {
+      failed: 'Share lists not closed',
+      done: `Closed ${plural(open.length, 'share list')}`,
+    });
+  }
+
+  function tabMenu(event, name) {
+    openMenu(event, [
+      ...userMenu(name, { current: 'browse' }),
+      { sep: true },
+      { label: 'Close All Share Lists', action: closeAll },
+      { sep: true },
+      { label: 'Close Share List', action: () => close(name) },
+    ]);
   }
 
   async function applyFilter() {
@@ -287,12 +307,11 @@
     data-primary={treeLoaded ? null : ''}
     placeholder="Browse shares of…"
     bind:value={username}
-    on:focus={(e) => e.target.select()}
     on:keydown={onEnter(submit)}
   />
   <button on:click={submit}>Browse</button>
+  {#if viewing}<button on:click={() => requestBrowse(viewing)}>Refresh</button>{/if}
   {#if treeLoaded}
-    <button on:click={() => requestList(viewing)}>Refresh</button>
     <button on:click={() => (expanded = Object.create(null))}>Collapse All</button>
   {/if}
   <span class="count">
@@ -306,6 +325,16 @@
   </span>
   {#if request?.failed}<span class="notice">{request.failed}</span>{/if}
 </div>
+
+<Subtabs
+  tab="browse"
+  {items}
+  active={names.includes(viewing) ? viewing : null}
+  bind:this={strip}
+  onselect={(name) => go('browse', name)}
+  onclose={close}
+  onmenu={tabMenu}
+/>
 
 {#if treeLoaded}
   <div class="split">
@@ -378,4 +407,11 @@
       {/if}
     </div>
   </div>
+{:else if viewing && !request && !$browses.has(viewing)}
+  <p class="hint">
+    The share list of {viewing} is not open.
+    <button class="link" on:click={() => openBrowse(viewing, $route.folder)}>Browse Shares</button>
+  </p>
+{:else if !viewing}
+  <p class="hint">{names.length ? 'No share list selected.' : 'No open share lists.'}</p>
 {/if}

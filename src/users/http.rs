@@ -19,13 +19,18 @@ use crate::state::App;
 
 pub(crate) fn router() -> Router<Arc<App>> {
     Router::new()
-        .route("/api/users/{username}/browse", post(browse_user))
+        .route(
+            "/api/users/{username}/browse",
+            post(browse_user).delete(close_browse),
+        )
         .route("/api/users/{username}/folders", get(user_folders))
         .route("/api/users/{username}/tree", get(user_tree))
         .route("/api/users/{username}/files", get(user_files))
         .route(
             "/api/users/{username}/info",
-            get(get_user_info).post(request_user_info),
+            get(get_user_info)
+                .post(request_user_info)
+                .delete(close_user_info),
         )
         .route("/api/users/{username}/ban_ip", post(ban_user_ip))
         .route("/api/buddies", get(list_buddies).post(add_buddy))
@@ -66,8 +71,17 @@ async fn browse_user(
     Path(username): Path<String>,
 ) -> Result<StatusCode, StatusCode> {
     api::require_login(&app)?;
+    app.projection.write().users.request_browse(&username);
     app.client.browse_user(&username).await;
     Ok(StatusCode::ACCEPTED)
+}
+
+async fn close_browse(State(app): State<Arc<App>>, Path(username): Path<String>) -> StatusCode {
+    let mut data = app.projection.write();
+    if data.users.close_browse(&username) {
+        data.broadcast(AppEvent::BrowseRemoved { username });
+    }
+    StatusCode::NO_CONTENT
 }
 
 #[derive(Deserialize)]
@@ -220,6 +234,14 @@ async fn request_user_info(
     app.client.request_user_stats(&username).await;
     app.client.request_user_interests(&username).await;
     Ok(StatusCode::ACCEPTED)
+}
+
+async fn close_user_info(State(app): State<Arc<App>>, Path(username): Path<String>) -> StatusCode {
+    let mut data = app.projection.write();
+    if data.users.close_info(&username) {
+        data.broadcast(AppEvent::UserInfoRemoved { username });
+    }
+    StatusCode::NO_CONTENT
 }
 
 async fn get_user_info(

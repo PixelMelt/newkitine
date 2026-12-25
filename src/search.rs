@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -17,9 +19,30 @@ use super::projection::set_member;
 use super::state::App;
 
 #[derive(Clone, serde::Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum SearchScopeView {
+    Global,
+    Buddies,
+    Rooms { room: String },
+    User { user: String },
+}
+
+impl From<&SearchScopeView> for SearchScope {
+    fn from(scope: &SearchScopeView) -> Self {
+        match scope {
+            SearchScopeView::Global => SearchScope::Global,
+            SearchScopeView::Buddies => SearchScope::Buddies,
+            SearchScopeView::Rooms { room } => SearchScope::Room(room.clone()),
+            SearchScopeView::User { user } => SearchScope::User(user.clone()),
+        }
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
 pub struct SearchView {
     pub token: u32,
     pub query: String,
+    pub scope: SearchScopeView,
     pub results: Vec<SearchResponseView>,
 }
 
@@ -45,19 +68,27 @@ pub struct SearchResponseView {
 #[derive(Default)]
 pub struct SearchState {
     searches: Vec<SearchView>,
+    collections: Vec<SearchView>,
+    requested_scopes: HashMap<u32, SearchScopeView>,
     wishlist: Vec<String>,
 }
 
 impl SearchState {
     pub fn load(wishlist: Vec<String>) -> Self {
         Self {
-            searches: Vec::new(),
             wishlist,
+            ..Default::default()
         }
     }
 
     pub fn searches(&self) -> &[SearchView] {
         &self.searches
+    }
+
+    fn collection(&mut self, token: u32) -> Option<usize> {
+        self.collections
+            .iter()
+            .position(|search| search.token == token)
     }
 
     fn insert(&mut self, search: SearchView) -> Vec<u32> {
@@ -75,13 +106,49 @@ impl SearchState {
 }
 
 const MAX_RETAINED_SEARCHES: usize = 25;
+const COLLECTION_WINDOW: Duration = Duration::from_secs(10);
+
+pub async fn collect(app: &App, query: &str) -> Vec<SearchResponseView> {
+    let token = {
+        let _mutation = app.list_mutation.lock().await;
+        let Some(token) = app.client.search(query, SearchScope::Global).await else {
+            return Vec::new();
+        };
+        let mut data = app.projection.write();
+        data.search.collections.push(SearchView {
+            token,
+            query: query.into(),
+            scope: SearchScopeView::Global,
+            results: Vec::new(),
+        });
+        token
+    };
+    tokio::time::sleep(COLLECTION_WINDOW).await;
+    app.client.cancel_search(token).await;
+    let mut data = app.projection.write();
+    let index = data
+        .search
+        .collection(token)
+        .expect("a collection ended before its window");
+    data.search.collections.swap_remove(index).results
+}
 
 pub async fn search_started(app: &App, token: u32, query: String) {
     let evicted = {
+        let _mutation = app.list_mutation.lock().await;
         let mut data = app.projection.write();
+        if data.search.collection(token).is_some() {
+            return;
+        }
+        let scope = data
+            .search
+            .requested_scopes
+            .remove(&token)
+            .unwrap_or(SearchScopeView::Global);
         let search = SearchView {
             token,
             query,
+            scope,
             results: Vec::new(),
         };
         let event = AppEvent::SearchAdded {
@@ -111,21 +178,32 @@ pub async fn apply_results(app: &App, result: SearchResult) {
     let max_search_responses = app.settings.max_search_responses();
     let full = {
         let mut data = app.projection.write();
-        let Some(index) = data
-            .search
+        let search = &mut data.search;
+        if let Some(index) = search.collection(token) {
+            let collection = &mut search.collections[index];
+            if collection.accepts(&response.username, max_search_responses) {
+                collection.results.push(response);
+            }
+            collection.results.len() >= max_search_responses
+        } else if let Some(index) = search
             .searches
             .iter()
             .position(|search| search.token == token)
-        else {
+        {
+            let search = &mut search.searches[index];
+            let accepted = search.accepts(&response.username, max_search_responses);
+            if accepted {
+                search.results.push(response.clone());
+            }
+            let full = search.results.len() >= max_search_responses;
+            if accepted {
+                data.broadcast(AppEvent::SearchResults { token, response });
+            }
+            full
+        } else {
             tracing::warn!(token, "results for a removed search, dropping");
             return;
-        };
-        let search = &mut data.search.searches[index];
-        if search.accepts(&response.username, max_search_responses) {
-            search.results.push(response.clone());
-            data.broadcast(AppEvent::SearchResults { token, response });
         }
-        data.search.searches[index].results.len() >= max_search_responses
     };
     if full {
         app.client.stop_search_results(token).await;
@@ -196,14 +274,24 @@ async fn start_search(
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     api::require_login(&app)?;
     let scope = match body.mode.as_str() {
-        "global" => SearchScope::Global,
-        "buddies" => SearchScope::Buddies,
-        "rooms" => SearchScope::Room(body.room.ok_or(StatusCode::BAD_REQUEST)?),
-        "user" => SearchScope::User(body.user.ok_or(StatusCode::BAD_REQUEST)?),
+        "global" => SearchScopeView::Global,
+        "buddies" => SearchScopeView::Buddies,
+        "rooms" => SearchScopeView::Rooms {
+            room: body.room.ok_or(StatusCode::BAD_REQUEST)?,
+        },
+        "user" => SearchScopeView::User {
+            user: body.user.ok_or(StatusCode::BAD_REQUEST)?,
+        },
         _ => return Err(StatusCode::BAD_REQUEST),
     };
-    let token = app.client.search(&body.query, scope).await;
+    let _mutation = app.list_mutation.lock().await;
+    let token = app.client.search(&body.query, (&scope).into()).await;
     let token = token.ok_or(StatusCode::BAD_REQUEST)?;
+    app.projection
+        .write()
+        .search
+        .requested_scopes
+        .insert(token, scope);
     Ok(Json(json!({ "token": token })))
 }
 
@@ -278,6 +366,7 @@ mod tests {
             let evicted = state.insert(SearchView {
                 token,
                 query: format!("query {token}"),
+                scope: SearchScopeView::Global,
                 results: Vec::new(),
             });
             match token as usize {
@@ -301,6 +390,7 @@ mod tests {
         let search = SearchView {
             token: 1,
             query: "query".into(),
+            scope: SearchScopeView::Global,
             results: vec![response("alice")],
         };
         assert!(!search.accepts("alice", 10));

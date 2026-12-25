@@ -843,9 +843,17 @@ p {
 	flex-wrap: wrap;
 }
 
+.form-row.wide {
+	grid-template-columns: 200px minmax(0, 728px);
+}
+
 .form-row.check > label,
 .form-row.check > .hint {
 	grid-column: 2;
+}
+
+.form-row .control .below {
+	flex-basis: 100%;
 }
 
 .form-row .control input[type='text'],
@@ -878,7 +886,6 @@ p {
 
 table.editor {
 	width: 100%;
-	max-width: 728px;
 	border-collapse: collapse;
 }
 

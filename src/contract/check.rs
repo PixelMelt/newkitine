@@ -7,9 +7,9 @@ use soulseek::types::{
 };
 
 use super::{AppEvent, Envelope, SettingsPayload, Snapshot};
-use crate::chat::{ChatMessage, RoomEntry, RoomUserView, RoomView, RoomsView};
+use crate::chat::{ChatMessage, ConversationKind, RoomEntry, RoomUserView, RoomView, RoomsView};
 use crate::interests::InterestsView;
-use crate::search::{SearchResponseView, SearchView};
+use crate::search::{SearchResponseView, SearchScopeView, SearchView};
 use crate::session::Status;
 use crate::settings::Settings;
 use crate::transfers::TransferView;
@@ -53,6 +53,7 @@ event_tags![
     (PrivateMessage, "private_message"),
     (ChatOpened, "chat_opened"),
     (ChatClosed, "chat_closed"),
+    (ReadMark, "read_mark"),
     (RoomMessage, "room_message"),
     (RoomList, "room_list"),
     (RoomJoined, "room_joined"),
@@ -138,6 +139,9 @@ fn search_view() -> SearchView {
     SearchView {
         token: 9,
         query: "song".into(),
+        scope: SearchScopeView::Rooms {
+            room: "indie".into(),
+        },
         results: vec![search_response()],
     }
 }
@@ -222,7 +226,7 @@ fn settings_payload() -> SettingsPayload {
         settings: Settings::default().into(),
         locked: vec!["server"],
         gluetun: true,
-        webdav: true,
+        webdav: Some("https://dav.example/files/".into()),
     }
 }
 
@@ -302,6 +306,11 @@ fn fixture_events() -> Vec<AppEvent> {
         },
         AppEvent::ChatClosed {
             username: "peer".into(),
+        },
+        AppEvent::ReadMark {
+            kind: ConversationKind::Private,
+            target: "peer".into(),
+            message_id: 7,
         },
         AppEvent::RoomMessage {
             room: "indie".into(),

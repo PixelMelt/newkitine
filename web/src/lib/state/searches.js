@@ -1,10 +1,9 @@
-import { writable, get } from 'svelte/store';
+import { writable } from 'svelte/store';
 
 import { act } from '../act.js';
 import { post } from '../api.js';
 import { baseName, folderName, fold } from '../format.js';
 import { go } from '../ui.js';
-import { persisted, isRecord } from '../persisted.js';
 
 export const searches = writable([]);
 export const wishlist = writable([]);
@@ -19,7 +18,6 @@ export const interests = writable({
 	similar_users_for: null,
 });
 
-const scopes = persisted('searchScopes', {}, isRecord);
 let nextRowKey = 1;
 
 function rowsOf(response) {
@@ -36,29 +34,23 @@ function rowsOf(response) {
 const viewOf = (search) => ({
 	token: search.token,
 	query: search.query,
+	scope: search.scope,
 	rows: search.results.flatMap(rowsOf),
 });
 
 export function startSearch(scope) {
 	return act(() => post('/searches', scope), {
 		failed: `Search for "${scope.query}" not started`,
-		then: ({ token }) => {
-			scopes.update((known) => ({ ...known, [token]: scope }));
-			go('search', String(token));
-		},
+		then: ({ token }) => go('search', String(token)),
 	});
 }
 
 export const openSearch = (query) => startSearch({ query, mode: 'global' });
 
-export const scopeOf = (search) =>
-	get(scopes)[search.token] ?? { query: search.query, mode: 'global' };
+export const scopeOf = (search) => ({ query: search.query, ...search.scope });
 
 export function applySnapshot(msg) {
 	searches.set(msg.searches.map(viewOf));
-	scopes.update((known) =>
-		Object.fromEntries(msg.searches.filter((s) => s.token in known).map((s) => [s.token, known[s.token]])),
-	);
 	wishlist.set(msg.wishlist);
 	interests.set(msg.interests);
 }
@@ -77,7 +69,6 @@ export const handlers = {
 		});
 	},
 	search_removed: (msg) => {
-		scopes.update(({ [msg.token]: _closed, ...rest }) => rest);
 		searches.update((list) => list.filter((s) => s.token !== msg.token));
 	},
 	wishlist: (msg) => wishlist.set(msg.wishlist),

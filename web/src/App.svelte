@@ -29,13 +29,13 @@
     ['downloads', 'Downloads', 'Downloads', Transfers, { direction: 'download' }],
     ['uploads', 'Uploads', 'Uploads', Transfers, { direction: 'upload' }],
     ['browse', 'Browse Shares', 'Browse', Browse, {}],
-    ['user', 'User Profiles', 'Profiles', UserInfo, {}],
+    ['profiles', 'User Profiles', 'Profiles', UserInfo, {}],
     ['chat', 'Private Chat', 'Chat', PrivateChat, {}],
     ['rooms', 'Chat Rooms', 'Rooms', ChatRooms, {}],
     ['interests', 'Interests', 'Interests', Interests, {}],
     ['buddies', 'Buddies', 'Buddies', Buddies, {}],
     ['statistics', 'Statistics', 'Stats', Statistics, {}],
-    ['settings', 'Preferences', 'Prefs', Settings, {}],
+    ['preferences', 'Preferences', 'Prefs', Settings, {}],
   ];
   let lastTab = null;
   let queryWanted = false;
@@ -115,7 +115,7 @@
       <a
         href={hrefOf($route, id)}
         class:active={$route.tab === id}
-        class:last={id === 'settings'}
+        class:last={id === 'preferences'}
         class:unread={(id === 'chat' && unreadChats.length) || (id === 'rooms' && mentions.length)}
         aria-current={$route.tab === id ? 'page' : null}
         on:click={(e) => tabClick(e, id)}
@@ -152,7 +152,7 @@
         {$loginFailure ? `Soulseek login failed: ${$loginFailure}` : 'Not connected to Soulseek'}
       </span>
       <button on:click={connect}>Connect</button>
-      {#if $loginFailure}<button on:click={() => go('settings', 'network')}>Preferences</button>{/if}
+      {#if $loginFailure}<button on:click={() => go('preferences', 'network')}>Preferences</button>{/if}
     {/if}
     {#if $link.known}
       <span class="facts-line" class:dim={!live}>

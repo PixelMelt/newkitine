@@ -9,6 +9,7 @@ use super::behavior::{self, Behavior};
 use super::chat::Chat;
 use super::config::{Bootstrap, GluetunConfig};
 use super::interests::{self, InterestsView};
+use super::lidarr::{self, Lidarr};
 use super::profile::Profile;
 use super::projection::{AppData, Projection};
 use super::search::{self, SearchState};
@@ -114,13 +115,14 @@ pub async fn run(config_path: PathBuf) {
                 settings.description_template()?,
             ))
         }));
+    let lidarr = Lidarr::load(&pool).await;
     let transfer_views = transfers::bootstrap(&pool).await;
     let transfer_totals = Arc::new(TransferTotals::load(&pool).await);
     let profile = Arc::new(Profile::new(description, transfer_totals.clone()));
     let client_config = ClientBootstrap {
         runtime,
         shares,
-        downloads,
+        downloads: lidarr.route_downloads(downloads),
         profile: profile.clone(),
         scan_on_startup: settings.scan_on_startup,
         connect_on_startup: false,
@@ -181,6 +183,7 @@ pub async fn run(config_path: PathBuf) {
         stats: StatsSink::default(),
         behavior: Behavior::default(),
         pushover: notifier,
+        lidarr,
         list_mutation: tokio::sync::Mutex::new(()),
     });
 
@@ -193,6 +196,7 @@ pub async fn run(config_path: PathBuf) {
     let worker_task = tokio::spawn(transfers::run_worker(app.clone(), transfer_events));
     let stats_task = tokio::spawn(stats::flush_loop(app.clone()));
     let sweep_task = tokio::spawn(behavior::sweep_loop(app.clone()));
+    let grabs_task = tokio::spawn(lidarr::sweep_loop(app.clone()));
     let rescan_task = tokio::spawn(daily_rescan(app.clone()));
     let pushover_task = tokio::spawn(pushover_worker.run());
     let gluetun_task = match gluetun_config {
@@ -226,6 +230,7 @@ pub async fn run(config_path: PathBuf) {
         result = worker_task => task_ended("transfer worker", result),
         result = stats_task => task_ended("statistics flush loop", result),
         result = sweep_task => task_ended("behaviour sweep", result),
+        result = grabs_task => task_ended("lidarr grab sweep", result),
         result = rescan_task => task_ended("daily rescan scheduler", result),
         result = pushover_task => task_ended("pushover notifier", result),
         result = gluetun_task => task_ended("gluetun watcher", result),

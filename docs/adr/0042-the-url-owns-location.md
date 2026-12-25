@@ -1,6 +1,6 @@
 # 42. The URL owns location in the web UI
 
-Status: Accepted
+Status: Accepted (refined by ADR 0051)
 Nicotine+: No counterpart
 
 ## Context

@@ -9,6 +9,7 @@ mod events;
 mod geo;
 mod gluetun;
 mod interests;
+mod lidarr;
 mod peer_history;
 mod profile;
 mod projection;

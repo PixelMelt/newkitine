@@ -99,10 +99,8 @@ async fn handle(app: &Arc<App>, event: ClientEvent) {
             private_shares,
         } => users::shared_file_list(app, username, shares, private_shares).await,
         ClientEvent::BrowseFailed { username } => {
+            users::browse_failed(app, &username);
             behavior::browse_failed(app, &username).await;
-            app.projection
-                .write()
-                .broadcast(AppEvent::BrowseFailed { username });
         }
         ClientEvent::FolderRequestFailed {
             username,

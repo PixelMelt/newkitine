@@ -28,6 +28,22 @@ pub struct ChatMessage {
     pub timestamp: i64,
 }
 
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationKind {
+    Private,
+    Room,
+}
+
+impl ConversationKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            ConversationKind::Private => "private",
+            ConversationKind::Room => "room",
+        }
+    }
+}
+
 #[derive(Default, serde::Serialize)]
 pub struct RoomsView {
     pub available: Vec<RoomEntry>,
@@ -89,7 +105,7 @@ const CHAT_MESSAGE_LIMIT: usize = 16 * 1024;
 
 async fn insert_chat(
     executor: impl sqlx::MySqlExecutor<'_>,
-    kind: &str,
+    kind: ConversationKind,
     target: &str,
     sender: String,
     mut message: String,
@@ -99,7 +115,7 @@ async fn insert_chat(
     let result = sqlx::query(
         "INSERT INTO chat_messages (kind, target, sender, message, timestamp) VALUES (?, ?, ?, ?, ?)",
     )
-    .bind(kind)
+    .bind(kind.as_str())
     .bind(target)
     .bind(&sender)
     .bind(&message)
@@ -118,12 +134,17 @@ fn outgoing_text(message: &str) -> String {
     message.replace('\r', "").replace('\n', " ")
 }
 
-async fn load_chat(pool: &MySqlPool, kind: &str, target: &str, limit: u32) -> Vec<ChatMessage> {
+async fn load_chat(
+    pool: &MySqlPool,
+    kind: ConversationKind,
+    target: &str,
+    limit: u32,
+) -> Vec<ChatMessage> {
     let mut messages: Vec<ChatMessage> = sqlx::query(
         "SELECT id, sender, message, timestamp FROM chat_messages
          WHERE kind = ? AND target = ? ORDER BY id DESC LIMIT ?",
     )
-    .bind(kind)
+    .bind(kind.as_str())
     .bind(target)
     .bind(limit)
     .fetch_all(pool)
@@ -139,6 +160,40 @@ async fn load_chat(pool: &MySqlPool, kind: &str, target: &str, limit: u32) -> Ve
     .collect();
     messages.reverse();
     messages
+}
+
+async fn load_read_mark(
+    executor: impl sqlx::MySqlExecutor<'_>,
+    kind: ConversationKind,
+    target: &str,
+) -> Result<u64, sqlx::Error> {
+    let row = sqlx::query("SELECT message_id FROM chat_read_marks WHERE kind = ? AND target = ?")
+        .bind(kind.as_str())
+        .bind(target)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map_or(0, |row| row.get(0)))
+}
+
+async fn advance_read_mark(
+    pool: &MySqlPool,
+    kind: ConversationKind,
+    target: &str,
+    message_id: u64,
+) -> Result<u64, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO chat_read_marks (kind, target, message_id) VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE message_id = GREATEST(message_id, VALUES(message_id))",
+    )
+    .bind(kind.as_str())
+    .bind(target)
+    .bind(message_id)
+    .execute(&mut *tx)
+    .await?;
+    let stored = load_read_mark(&mut *tx, kind, target).await?;
+    tx.commit().await?;
+    Ok(stored)
 }
 
 fn record_private_message(app: &App, username: &str, message: ChatMessage) {
@@ -160,7 +215,15 @@ async fn store_private_message(
     timestamp: i64,
 ) -> Result<ChatMessage, sqlx::Error> {
     let mut tx = app.db.begin().await?;
-    let message = insert_chat(&mut *tx, "private", partner, sender, text, timestamp).await?;
+    let message = insert_chat(
+        &mut *tx,
+        ConversationKind::Private,
+        partner,
+        sender,
+        text,
+        timestamp,
+    )
+    .await?;
     db::add_to_list(&mut *tx, "chat", partner).await?;
     tx.commit().await?;
     Ok(message)
@@ -197,9 +260,16 @@ pub async fn room_message_received(app: &App, room: String, username: String, me
         );
         return;
     }
-    let message = insert_chat(&app.db, "room", &room, username, message, now())
-        .await
-        .unwrap_or_else(|error| db::fatal(error));
+    let message = insert_chat(
+        &app.db,
+        ConversationKind::Room,
+        &room,
+        username,
+        message,
+        now(),
+    )
+    .await
+    .unwrap_or_else(|error| db::fatal(error));
     app.projection
         .write()
         .broadcast(AppEvent::RoomMessage { room, message });
@@ -332,6 +402,7 @@ pub(super) fn router() -> Router<Arc<App>> {
                 .delete(close_chat),
         )
         .route("/api/chats/{username}/open", post(open_chat))
+        .route("/api/read_marks", post(mark_read))
         .route("/api/rooms", get(rooms))
         .route("/api/rooms/join", post(join_room))
         .route("/api/rooms/leave", post(leave_room))
@@ -396,8 +467,35 @@ async fn chat_history(
     if query.limit > HISTORY_LIMIT_MAX {
         return api::limit_rejected(query.limit, HISTORY_LIMIT_MAX);
     }
-    let messages = load_chat(&app.db, "private", &username, query.limit).await;
-    Json(json!({ "username": username, "messages": messages })).into_response()
+    let messages = load_chat(&app.db, ConversationKind::Private, &username, query.limit).await;
+    let read_mark = load_read_mark(&app.db, ConversationKind::Private, &username)
+        .await
+        .expect("load read mark");
+    Json(json!({ "username": username, "messages": messages, "read_mark": read_mark }))
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct ReadMarkBody {
+    kind: ConversationKind,
+    target: String,
+    message_id: u64,
+}
+
+async fn mark_read(
+    State(app): State<Arc<App>>,
+    Json(body): Json<ReadMarkBody>,
+) -> Result<StatusCode, StatusCode> {
+    let _mutation = app.list_mutation.lock().await;
+    let message_id = advance_read_mark(&app.db, body.kind, &body.target, body.message_id)
+        .await
+        .map_err(api::db_failed)?;
+    app.projection.write().broadcast(AppEvent::ReadMark {
+        kind: body.kind,
+        target: body.target,
+        message_id,
+    });
+    Ok(StatusCode::ACCEPTED)
 }
 
 #[derive(Deserialize)]
@@ -470,7 +568,10 @@ async fn room_history(
     if query.limit > HISTORY_LIMIT_MAX {
         return api::limit_rejected(query.limit, HISTORY_LIMIT_MAX);
     }
-    let messages = load_chat(&app.db, "room", &room, query.limit).await;
+    let messages = load_chat(&app.db, ConversationKind::Room, &room, query.limit).await;
+    let read_mark = load_read_mark(&app.db, ConversationKind::Room, &room)
+        .await
+        .expect("load read mark");
     let users = {
         let data = app.projection.read();
         data.chat
@@ -480,7 +581,8 @@ async fn room_history(
             .map(|view| view.users.clone())
             .unwrap_or_default()
     };
-    Json(json!({ "room": room, "messages": messages, "users": users })).into_response()
+    Json(json!({ "room": room, "messages": messages, "users": users, "read_mark": read_mark }))
+        .into_response()
 }
 
 async fn say_room(

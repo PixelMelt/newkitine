@@ -136,7 +136,7 @@ export function userMenu(username, { current = null, primary = false } = {}) {
 			disabled: current === 'profile', action: () => openUserInfo(username),
 		},
 		{ label: 'Send Message', disabled: current === 'chat', action: () => openPrivateChat(username) },
-		{ label: 'Browse Files', disabled: current === 'browse', action: () => openBrowse(username) },
+		{ label: 'Browse Shares', disabled: current === 'browse', action: () => openBrowse(username) },
 		{ sep: true },
 		isBuddy
 			? { label: 'Remove Buddy', action: () => removeBuddy(username) }
