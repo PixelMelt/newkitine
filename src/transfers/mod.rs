@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 use super::behavior;
 use super::contract::AppEvent;
 use super::db::fatal;
+use super::lidarr;
 use super::state::{App, now};
 
 #[derive(Clone, serde::Serialize)]
@@ -59,6 +60,14 @@ impl Transfers {
             .collect();
         list.sort_by_key(|view| std::cmp::Reverse(view.updated_at));
         list
+    }
+
+    pub fn downloads(&self) -> Vec<&TransferSnapshot> {
+        self.transfers
+            .values()
+            .map(|view| &view.snapshot)
+            .filter(|snapshot| snapshot.direction == TransferDirection::Download)
+            .collect()
     }
 
     pub fn unfinished_downloads(&self) -> usize {
@@ -123,6 +132,9 @@ pub async fn run_worker(app: Arc<App>, mut work: mpsc::Receiver<TransferWork>) {
                         .unwrap_or_else(|error| fatal(error));
                 }
                 db::upsert_transfer(&mut *tx, &view)
+                    .await
+                    .unwrap_or_else(|error| fatal(error));
+                lidarr::file_finished(&app, &mut *tx, &view.snapshot)
                     .await
                     .unwrap_or_else(|error| fatal(error));
                 tx.commit().await.unwrap_or_else(|error| fatal(error));

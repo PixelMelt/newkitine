@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -67,6 +68,7 @@ pub struct SearchResponseView {
 #[derive(Default)]
 pub struct SearchState {
     searches: Vec<SearchView>,
+    collections: Vec<SearchView>,
     requested_scopes: HashMap<u32, SearchScopeView>,
     wishlist: Vec<String>,
 }
@@ -81,6 +83,12 @@ impl SearchState {
 
     pub fn searches(&self) -> &[SearchView] {
         &self.searches
+    }
+
+    fn collection(&mut self, token: u32) -> Option<usize> {
+        self.collections
+            .iter()
+            .position(|search| search.token == token)
     }
 
     fn insert(&mut self, search: SearchView) -> Vec<u32> {
@@ -98,11 +106,40 @@ impl SearchState {
 }
 
 const MAX_RETAINED_SEARCHES: usize = 25;
+const COLLECTION_WINDOW: Duration = Duration::from_secs(10);
+
+pub async fn collect(app: &App, query: &str) -> Vec<SearchResponseView> {
+    let token = {
+        let _mutation = app.list_mutation.lock().await;
+        let Some(token) = app.client.search(query, SearchScope::Global).await else {
+            return Vec::new();
+        };
+        let mut data = app.projection.write();
+        data.search.collections.push(SearchView {
+            token,
+            query: query.into(),
+            scope: SearchScopeView::Global,
+            results: Vec::new(),
+        });
+        token
+    };
+    tokio::time::sleep(COLLECTION_WINDOW).await;
+    app.client.cancel_search(token).await;
+    let mut data = app.projection.write();
+    let index = data
+        .search
+        .collection(token)
+        .expect("a collection ended before its window");
+    data.search.collections.swap_remove(index).results
+}
 
 pub async fn search_started(app: &App, token: u32, query: String) {
     let evicted = {
         let _mutation = app.list_mutation.lock().await;
         let mut data = app.projection.write();
+        if data.search.collection(token).is_some() {
+            return;
+        }
         let scope = data
             .search
             .requested_scopes
@@ -141,21 +178,32 @@ pub async fn apply_results(app: &App, result: SearchResult) {
     let max_search_responses = app.settings.max_search_responses();
     let full = {
         let mut data = app.projection.write();
-        let Some(index) = data
-            .search
+        let search = &mut data.search;
+        if let Some(index) = search.collection(token) {
+            let collection = &mut search.collections[index];
+            if collection.accepts(&response.username, max_search_responses) {
+                collection.results.push(response);
+            }
+            collection.results.len() >= max_search_responses
+        } else if let Some(index) = search
             .searches
             .iter()
             .position(|search| search.token == token)
-        else {
+        {
+            let search = &mut search.searches[index];
+            let accepted = search.accepts(&response.username, max_search_responses);
+            if accepted {
+                search.results.push(response.clone());
+            }
+            let full = search.results.len() >= max_search_responses;
+            if accepted {
+                data.broadcast(AppEvent::SearchResults { token, response });
+            }
+            full
+        } else {
             tracing::warn!(token, "results for a removed search, dropping");
             return;
-        };
-        let search = &mut data.search.searches[index];
-        if search.accepts(&response.username, max_search_responses) {
-            search.results.push(response.clone());
-            data.broadcast(AppEvent::SearchResults { token, response });
         }
-        data.search.searches[index].results.len() >= max_search_responses
     };
     if full {
         app.client.stop_search_results(token).await;

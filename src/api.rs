@@ -9,7 +9,7 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use super::state::App;
 use super::{
-    behavior, chat, interests, pushover, search, session, settings, stats, transfers, users,
+    behavior, chat, interests, lidarr, pushover, search, session, settings, stats, transfers, users,
 };
 
 pub fn require_login(app: &super::state::App) -> Result<(), axum::http::StatusCode> {
@@ -49,6 +49,7 @@ pub fn router(app: Arc<App>, web_root: &str) -> Router {
         .merge(behavior::router())
         .merge(settings::router())
         .merge(pushover::router())
+        .merge(lidarr::router())
         .route("/api/ws", get(ws_upgrade))
         .fallback_service(static_files)
         .with_state(app)

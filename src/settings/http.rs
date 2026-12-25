@@ -40,7 +40,9 @@ async fn apply_update(app: &Arc<App>, update: SettingsUpdate) -> Result<(), Appl
         app.client.set_shares(shares).await;
     }
     if let Some(downloads) = change.downloads {
-        app.client.set_downloads(downloads).await;
+        app.client
+            .set_downloads(app.lidarr.route_downloads(downloads))
+            .await;
     }
     app.settings.commit(change.stored);
     if change.behavior_changed {

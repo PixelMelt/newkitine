@@ -1,6 +1,6 @@
 # 40. The projection follows the client actor's search state
 
-Status: Accepted (library half moved to libsoulseek ADR 0026)
+Status: Accepted (library half moved to libsoulseek ADR 0026; refined by ADR 0053)
 Nicotine+: Matches: Nicotine+ shows a wish's results on the first match and keeps a search open after its wish is removed
 
 ## Context

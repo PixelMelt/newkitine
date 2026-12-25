@@ -88,6 +88,18 @@ const TABLES: &[&str] = &[
         counters_reset_at BIGINT NULL,
         KEY idx_seen_last (last_seen)
     )",
+    "CREATE TABLE IF NOT EXISTS lidarr_grabs (
+        id VARCHAR(190) NOT NULL PRIMARY KEY,
+        title TEXT NOT NULL,
+        category VARCHAR(190) NOT NULL,
+        username VARCHAR(190) NOT NULL,
+        folder TEXT NOT NULL,
+        files MEDIUMTEXT NOT NULL,
+        state ENUM('active','completed','failed') NOT NULL,
+        failure TEXT NULL,
+        added_at BIGINT NOT NULL,
+        ended_at BIGINT NULL
+    )",
 ];
 
 pub async fn init_schema(pool: &MySqlPool) {

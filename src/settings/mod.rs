@@ -522,6 +522,19 @@ impl SettingsState {
         }
     }
 
+    pub fn local_download_dir(&self) -> Result<PathBuf, String> {
+        let settings = self.effective();
+        match settings.download_storage {
+            Storage::Local => std::path::absolute(&settings.download_dir).map_err(|error| {
+                format!(
+                    "cannot resolve download_dir {}: {error}",
+                    settings.download_dir
+                )
+            }),
+            Storage::WebDav => Err("Lidarr can only import from local download storage".into()),
+        }
+    }
+
     fn stage_update(
         &self,
         effective: Settings,
