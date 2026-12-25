@@ -1,5 +1,5 @@
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -133,14 +133,14 @@ impl Grab {
     }
 }
 
+pub(super) fn download_folder(app: &App) -> Result<PathBuf, String> {
+    Ok(app.settings.local_download_dir()?.join(GRAB_FOLDER))
+}
+
 pub(super) async fn start(app: Arc<App>, offer: Offer, category: String) -> Result<String, String> {
     let added_at = now();
     let id = format!("newkitine_{}_{added_at}", offer.id);
-    let folder = app
-        .settings
-        .local_download_dir()?
-        .join(GRAB_FOLDER)
-        .join(&id);
+    let folder = download_folder(&app)?.join(&id);
     let grab = Grab {
         id: id.clone(),
         title: offer.title,

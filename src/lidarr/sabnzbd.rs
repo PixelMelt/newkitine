@@ -43,7 +43,7 @@ async fn run(app: Arc<App>, query: SabnzbdQuery) -> Result<Value, String> {
     match (query.mode.as_str(), query.name.as_deref()) {
         ("version", None) => Ok(json!({ "version": VERSION })),
         ("get_config", None) => {
-            let complete_dir = app.settings.local_download_dir()?;
+            let complete_dir = grabs::download_folder(&app)?;
             Ok(json!({ "config": {
                 "misc": { "complete_dir": complete_dir },
                 "categories": CATEGORIES
