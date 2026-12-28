@@ -29,7 +29,7 @@ The guard leaves a window. The projection trails the actor, and downloads are al
 
 A zero-byte download to goatdin fails with goatdin's refusal of empty uploads; there is no special case.
 
-The library bounds each download open, write and final shutdown by the 60 s peer idle timeout (libsoulseek ADR 0031), and PROPFIND, MKCOL, MOVE and DELETE carry a 60 s request timeout. A write or a final commit the server takes longer than 60 s to accept fails the transfer, and goatdin may still commit the file at the incomplete path; the next attempt overwrites it and clearing the download deletes it. On a generic server a truncated upload may leave a partial at the incomplete path until it is discarded or the next attempt replaces it.
+The library bounds each download open, write and final shutdown by the 60 s peer idle timeout (libsoulseek ADR 0031), and MKCOL, MOVE and DELETE carry a 60 s request timeout. PROPFIND has no limit on its whole length, because listing one large folder on a busy server can take minutes; it fails once the server sends nothing for 60 s. A write or a final commit the server takes longer than 60 s to accept fails the transfer, and goatdin may still commit the file at the incomplete path; the next attempt overwrites it and clearing the download deletes it. On a generic server a truncated upload may leave a partial at the incomplete path until it is discarded or the next attempt replaces it.
 
 `MOVE` sends an absolute `Destination` built from the configured URL, so the URL must carry the host the server sees; a proxy that rewrites `Host` breaks placement.
 

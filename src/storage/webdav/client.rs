@@ -3,11 +3,13 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::TryStreamExt;
+use axum::body::Bytes;
+use futures_util::stream;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
 use reqwest::header::CONTENT_TYPE;
 use reqwest::redirect::Policy;
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
+use tokio::time::timeout;
 use tokio_util::io::StreamReader;
 
 use super::multistatus::{self, Entry};
@@ -15,6 +17,7 @@ use super::path::{collection, decode_segments};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 const ERROR_BODY_BYTES: usize = 256;
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -35,10 +38,12 @@ struct Endpoint {
     base: Url,
     username: String,
     password: String,
+    stall_timeout: Duration,
 }
 
 pub(super) struct Answer {
     context: String,
+    stall_timeout: Duration,
     pub(super) response: Response,
 }
 
@@ -78,6 +83,7 @@ impl WebDav {
                 base,
                 username: username.to_owned(),
                 password: password.to_owned(),
+                stall_timeout: STALL_TIMEOUT,
             }),
         })
     }
@@ -129,7 +135,11 @@ impl WebDav {
             .request(method, self.url(path))
             .basic_auth(&self.endpoint.username, Some(&self.endpoint.password));
         match build(request).send().await {
-            Ok(response) => Ok(Answer { context, response }),
+            Ok(response) => Ok(Answer {
+                context,
+                stall_timeout: self.endpoint.stall_timeout,
+                response,
+            }),
             Err(error) => Err(io::Error::other(format!(
                 "{context} failed: {}",
                 describe(error)
@@ -138,20 +148,28 @@ impl WebDav {
     }
 
     async fn propfind(&self, path: &[u8], depth: &'static str) -> io::Result<Vec<Entry>> {
-        let answer = self
-            .call(method("PROPFIND"), path, |request| {
-                request
-                    .header("Depth", depth)
-                    .header(CONTENT_TYPE, "application/xml; charset=utf-8")
-                    .body(PROPFIND_BODY)
-            })
-            .await?;
+        let stall_timeout = self.endpoint.stall_timeout;
+        let request = self.stream(method("PROPFIND"), path, |request| {
+            request
+                .header("Depth", depth)
+                .header(CONTENT_TYPE, "application/xml; charset=utf-8")
+                .body(PROPFIND_BODY)
+        });
+        let answer = timeout(stall_timeout, request).await.map_err(|_| {
+            io::Error::other(format!(
+                "PROPFIND {} failed: {}",
+                String::from_utf8_lossy(path),
+                stalled(stall_timeout)
+            ))
+        })??;
         if answer.status() != StatusCode::MULTI_STATUS {
             return Err(answer.refused().await);
         }
         let summary = answer.summary();
-        let body = StreamReader::new(answer.response.bytes_stream().map_err(io::Error::other));
-        multistatus::parse(body, &self.endpoint.base)
+        let body = stream::try_unfold(answer, |mut answer| async move {
+            Ok::<_, io::Error>(answer.chunk().await?.map(|chunk| (chunk, answer)))
+        });
+        multistatus::parse(StreamReader::new(Box::pin(body)), &self.endpoint.base)
             .await
             .map_err(|error| {
                 io::Error::other(format!("{summary} with an unreadable body: {error}"))
@@ -217,11 +235,18 @@ impl Answer {
         io::Error::other(format!("{} {problem}", self.summary()))
     }
 
+    async fn chunk(&mut self) -> io::Result<Option<Bytes>> {
+        timeout(self.stall_timeout, self.response.chunk())
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, stalled(self.stall_timeout)))?
+            .map_err(|error| io::Error::other(describe(error)))
+    }
+
     pub(super) async fn refused(mut self) -> io::Error {
         let status = self.response.status();
         let mut body = Vec::new();
         while body.len() < ERROR_BODY_BYTES
-            && let Ok(Some(chunk)) = self.response.chunk().await
+            && let Ok(Some(chunk)) = self.chunk().await
         {
             body.extend_from_slice(&chunk[..chunk.len().min(ERROR_BODY_BYTES - body.len())]);
         }
@@ -237,6 +262,10 @@ impl Answer {
     }
 }
 
+fn stalled(limit: Duration) -> String {
+    format!("the server sent nothing for {limit:?}")
+}
+
 fn describe(error: reqwest::Error) -> String {
     let error = error.without_url();
     let mut message = error.to_string();
@@ -250,7 +279,65 @@ fn describe(error: reqwest::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
     use super::*;
+
+    async fn slow_server(parts: Vec<&'static str>, pause: Duration, stalls: bool) -> WebDav {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(PROPFIND_BODY.as_bytes()) {
+                socket.read_buf(&mut request).await.unwrap();
+            }
+            for part in parts {
+                tokio::time::sleep(pause).await;
+                if socket.write_all(part.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+            if stalls {
+                std::future::pending::<()>().await;
+            }
+        });
+        let mut client = WebDav::new(&url, "u", "p").unwrap();
+        Arc::get_mut(&mut client.endpoint).unwrap().stall_timeout = Duration::from_secs(1);
+        client
+    }
+
+    fn slow_listing() -> Vec<&'static str> {
+        vec![
+            "HTTP/1.1 207 Multi-Status\r\nConnection: close\r\n\r\n",
+            "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>/a/</d:href>",
+            "<d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>",
+            "<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+            "<d:response><d:href>/a/b/</d:href><d:propstat><d:prop><d:resourcetype>",
+            "<d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status>",
+            "</d:propstat></d:response></d:multistatus>",
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_listing_may_take_longer_than_the_stall_timeout() {
+        let client = slow_server(slow_listing(), Duration::from_millis(250), false).await;
+        let children = client.list(b"/a").await.unwrap();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].path, b"/a/b");
+    }
+
+    #[tokio::test]
+    async fn a_listing_that_stops_arriving_fails_and_says_so() {
+        for sent in [0, 1, 3] {
+            let mut parts = slow_listing();
+            parts.truncate(sent);
+            let client = slow_server(parts, Duration::ZERO, true).await;
+            let error = client.list(b"/a").await.unwrap_err().to_string();
+            assert!(error.contains("sent nothing for 1s"), "{sent}: {error}");
+        }
+    }
 
     #[test]
     fn the_url_must_be_plain_http_or_https() {
