@@ -1747,8 +1747,8 @@ dependencies = [
 
 [[package]]
 name = "soulseek"
-version = "0.4.0"
-source = "git+https://github.com/PixelMelt/libsoulseek#95f873474bac93636de0269e39dab3199d2c455d"
+version = "0.5.0"
+source = "git+https://github.com/PixelMelt/libsoulseek#58445dd9174aaaad00d41dd72d8271afb479ffde"
 dependencies = [
  "flate2",
  "libc",

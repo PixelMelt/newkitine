@@ -7,8 +7,8 @@ use futures_util::TryStreamExt;
 use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, HeaderName, RANGE};
 use reqwest::{Method, StatusCode};
 use soulseek::storage::{
-    CatalogFile, OpenedShare, ScanError, ScanProgress, ShareCatalog, ShareFilters, ShareKey,
-    ShareSource, check_share_name, escape_backslashes,
+    CatalogFile, OpenedShare, PreviousCatalog, ScanError, ScanProgress, ShareCatalog, ShareFilters,
+    ShareKey, ShareSource, check_share_name, escape_backslashes,
 };
 use soulseek::types::{BoxFuture, FileAttributes};
 use tokio_util::io::StreamReader;
@@ -66,6 +66,7 @@ fn source_error(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> S
 async fn list(
     client: &WebDav,
     config: &Config,
+    previous: &PreviousCatalog,
     progress: &ScanProgress,
 ) -> Result<ShareCatalog, ScanError> {
     let mut names = HashSet::new();
@@ -80,6 +81,7 @@ async fn list(
     let mut walk = Walk {
         client,
         filters: &config.filters,
+        previous,
         progress,
         virtual_paths: HashSet::new(),
         catalog: ShareCatalog::new(),
@@ -101,6 +103,7 @@ async fn list(
 struct Walk<'a> {
     client: &'a WebDav,
     filters: &'a ShareFilters,
+    previous: &'a PreviousCatalog,
     progress: &'a ScanProgress,
     virtual_paths: HashSet<String>,
     catalog: ShareCatalog,
@@ -150,7 +153,8 @@ impl Walk<'_> {
                 ));
             }
             self.catalog
-                .push_folder(
+                .push_folder_reusing(
+                    self.previous,
                     virtual_dir,
                     [KEY_PREFIX, remote_dir.as_slice()].concat(),
                     share.buddy_only,
@@ -219,20 +223,27 @@ fn unsatisfiable_size(answer: &Answer) -> Option<u64> {
 }
 
 impl ShareSource for WebDavShares {
-    fn load(&self) -> BoxFuture<Result<Option<ShareCatalog>, ScanError>> {
+    fn load(
+        &self,
+        previous: PreviousCatalog,
+    ) -> BoxFuture<Result<Option<ShareCatalog>, ScanError>> {
         let (client, config) = (self.client.clone(), self.config.clone());
         Box::pin(async move {
             if config.shares.is_empty() {
                 return Ok(None);
             }
             let progress = ScanProgress::new(Arc::new(AtomicBool::new(false)), |_| {});
-            list(&client, &config, &progress).await.map(Some)
+            list(&client, &config, &previous, &progress).await.map(Some)
         })
     }
 
-    fn scan(&self, progress: ScanProgress) -> BoxFuture<Result<ShareCatalog, ScanError>> {
+    fn scan(
+        &self,
+        previous: PreviousCatalog,
+        progress: ScanProgress,
+    ) -> BoxFuture<Result<ShareCatalog, ScanError>> {
         let (client, config) = (self.client.clone(), self.config.clone());
-        Box::pin(async move { list(&client, &config, &progress).await })
+        Box::pin(async move { list(&client, &config, &previous, &progress).await })
     }
 
     fn size(&self, key: ShareKey) -> BoxFuture<io::Result<u64>> {
@@ -362,7 +373,10 @@ mod tests {
     async fn the_listing_builds_the_catalog_the_local_walk_would() {
         let (fake, shares) = music_library().await;
 
-        let catalog = shares.scan(progress(false)).await.unwrap();
+        let catalog = shares
+            .scan(PreviousCatalog::default(), progress(false))
+            .await
+            .unwrap();
 
         assert_eq!(
             listed(&catalog),
@@ -415,18 +429,51 @@ mod tests {
             ]
         );
 
-        let loaded = shares.load().await.unwrap().expect("shares are listed");
+        let loaded = shares
+            .load(PreviousCatalog::default())
+            .await
+            .unwrap()
+            .expect("shares are listed");
         assert_eq!(listed(&loaded), listed(&catalog));
+    }
+
+    #[tokio::test]
+    async fn a_rescan_given_the_previous_catalog_lists_what_a_fresh_scan_would() {
+        let (fake, shares) = music_library().await;
+        let old = shares
+            .scan(PreviousCatalog::default(), progress(false))
+            .await
+            .unwrap();
+        let before = old.file_count();
+        fake.file("/music/Added/new.mp3", b"new");
+
+        let rescanned = shares
+            .scan(PreviousCatalog::new(Arc::new(old)), progress(false))
+            .await
+            .unwrap();
+        let fresh = shares
+            .scan(PreviousCatalog::default(), progress(false))
+            .await
+            .unwrap();
+
+        assert_eq!(listed(&rescanned), listed(&fresh));
+        assert_eq!(rescanned.file_count(), before + 1);
     }
 
     #[tokio::test]
     async fn without_shares_nothing_is_requested() {
         let fake = Fake::start().await;
         let shares = WebDavShares::new(fake.client(), Vec::new(), filters(&[])).unwrap();
-        assert!(shares.load().await.unwrap().is_none());
         assert!(
             shares
-                .scan(progress(false))
+                .load(PreviousCatalog::default())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            shares
+                .scan(PreviousCatalog::default(), progress(false))
                 .await
                 .unwrap()
                 .folders()
@@ -453,13 +500,18 @@ mod tests {
             move |count| seen.lock().unwrap().push(count)
         });
 
-        let catalog = shares.scan(counting).await.unwrap();
+        let catalog = shares
+            .scan(PreviousCatalog::default(), counting)
+            .await
+            .unwrap();
 
         assert_eq!(catalog.file_count(), 1001);
         assert_eq!(*seen.lock().unwrap(), [1000]);
         let requests = fake.requests().len();
         assert!(matches!(
-            shares.scan(progress(true)).await,
+            shares
+                .scan(PreviousCatalog::default(), progress(true))
+                .await,
             Err(ScanError::Superseded)
         ));
         assert_eq!(fake.requests().len(), requests);
@@ -475,7 +527,11 @@ mod tests {
             filters(&[]),
         )
         .unwrap();
-        let error = missing.scan(progress(false)).await.unwrap_err().to_string();
+        let error = missing
+            .scan(PreviousCatalog::default(), progress(false))
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("404"), "{error}");
 
         fake.file("/song.mp3", b"x");
@@ -486,7 +542,7 @@ mod tests {
         )
         .unwrap();
         let error = file_root
-            .scan(progress(false))
+            .scan(PreviousCatalog::default(), progress(false))
             .await
             .unwrap_err()
             .to_string();
@@ -502,7 +558,9 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            duplicate.scan(progress(false)).await,
+            duplicate
+                .scan(PreviousCatalog::default(), progress(false))
+                .await,
             Err(ScanError::Source(_))
         ));
     }
@@ -510,7 +568,10 @@ mod tests {
     #[tokio::test]
     async fn files_report_their_size_and_open_at_any_offset() {
         let (_fake, shares) = music_library().await;
-        let catalog = shares.scan(progress(false)).await.unwrap();
+        let catalog = shares
+            .scan(PreviousCatalog::default(), progress(false))
+            .await
+            .unwrap();
         let folder = catalog
             .folders()
             .iter()
@@ -565,7 +626,11 @@ mod tests {
         let client = WebDav::new(&fake.url, "user", "wrong").unwrap();
         let shares =
             WebDavShares::new(client, vec![share("Music", "/", false)], filters(&[])).unwrap();
-        let error = shares.scan(progress(false)).await.unwrap_err().to_string();
+        let error = shares
+            .scan(PreviousCatalog::default(), progress(false))
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("PROPFIND / answered 401 Unauthorized"),
             "{error}"

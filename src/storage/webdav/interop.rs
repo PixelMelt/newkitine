@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use reqwest::Method;
 use soulseek::storage::{
-    DEFAULT_BASENAME_BYTE_LIMIT, Download, DownloadRequest, DownloadStore, ShareFilters, ShareKey,
-    ShareSource, incomplete_basename,
+    DEFAULT_BASENAME_BYTE_LIMIT, Download, DownloadRequest, DownloadStore, PreviousCatalog,
+    ShareFilters, ShareKey, ShareSource, incomplete_basename,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -79,7 +79,11 @@ async fn the_stores_work_against_a_live_webdav_server() {
         ShareFilters::new(Vec::new()).unwrap(),
     )
     .unwrap();
-    let catalog = shares.load().await.unwrap().expect("the share is listed");
+    let catalog = shares
+        .load(PreviousCatalog::default())
+        .await
+        .unwrap()
+        .expect("the share is listed");
     let folders: Vec<&str> = catalog
         .folders()
         .iter()
