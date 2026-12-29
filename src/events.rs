@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 
 use super::contract::AppEvent;
 use super::state::{App, now};
-use super::{behavior, chat, db, interests, peer_history, search, session, users};
+use super::{behavior, chat, db, interests, search, session, users};
 
 pub async fn run(app: Arc<App>, mut events: mpsc::Receiver<ClientEvent>) {
     while let Some(event) = events.recv().await {
@@ -163,22 +163,14 @@ async fn handle(app: &Arc<App>, event: ClientEvent) {
         }
         ClientEvent::PeerAddress { ip, .. } if ip.is_unspecified() => {}
         ClientEvent::PeerAddress { username, ip } => {
-            let country = app.geo.as_ref().and_then(|geo| geo.country(ip));
-            peer_history::record_address(
-                &app.db,
-                &username,
-                &ip.to_string(),
-                country.as_deref(),
-                now(),
-            )
-            .await
-            .unwrap_or_else(|error| db::fatal(error));
+            app.stats
+                .record_address(&username, ip, app.geo.as_ref(), now());
         }
         ClientEvent::Privileges { seconds } => session::privileges(app, seconds),
         ClientEvent::AdminMessage { message } => session::server_message(app, message),
         ClientEvent::Relogged => session::relogged(app),
         ClientEvent::Observed(observation) => {
-            app.stats.record(&observation, app.geo.as_ref());
+            app.stats.record(&observation, app.geo.as_ref(), now());
             if let Observation::QueueRequest {
                 username,
                 accepted: true,

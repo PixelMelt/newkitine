@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,15 +15,22 @@ use sqlx::Row;
 use super::api;
 use super::db;
 use super::geo::Geo;
-use super::state::{App, now};
+use super::peer_history::record_activity;
+use super::state::App;
+
+const FLUSH_INTERVAL: Duration = Duration::from_secs(900);
+const FLUSH_ROWS: usize = 1000;
 
 #[derive(Default)]
 pub struct StatsSink {
     pending: Mutex<HashMap<String, PeerActivity>>,
+    writing: tokio::sync::Mutex<()>,
 }
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 pub struct PeerActivity {
+    pub first_seen: i64,
+    pub last_seen: i64,
     pub searches: u32,
     pub searches_matched: u32,
     pub queue_requests: u32,
@@ -35,17 +43,36 @@ pub struct PeerActivity {
     pub country: Option<String>,
 }
 
+impl PeerActivity {
+    fn locate(&mut self, ip: Ipv4Addr, geo: Option<&Geo>) {
+        self.last_ip = Some(ip.to_string());
+        if let Some(geo) = geo {
+            self.country = geo.country(ip);
+        }
+    }
+}
+
 impl StatsSink {
-    pub fn record(&self, observation: &Observation, geo: Option<&Geo>) {
+    fn update(&self, username: &str, timestamp: i64, apply: impl FnOnce(&mut PeerActivity)) {
+        let mut pending = self.pending.lock().unwrap();
+        let entry = pending
+            .entry(username.to_owned())
+            .or_insert_with(|| PeerActivity {
+                first_seen: timestamp,
+                ..Default::default()
+            });
+        entry.last_seen = timestamp;
+        apply(entry);
+    }
+
+    pub fn record(&self, observation: &Observation, geo: Option<&Geo>, timestamp: i64) {
         let (Observation::SearchSeen { username, .. }
         | Observation::QueueRequest { username, .. }
         | Observation::BrowseRequest { username }
         | Observation::UserInfoRequest { username }
         | Observation::FolderContentsRequest { username }
         | Observation::PeerConnected { username, .. }) = observation;
-        let mut pending = self.pending.lock().unwrap();
-        let entry = pending.entry(username.clone()).or_default();
-        match observation {
+        self.update(username, timestamp, |entry| match observation {
             Observation::SearchSeen { matched, .. } => {
                 entry.searches += 1;
                 entry.searches_matched += u32::from(*matched);
@@ -60,34 +87,46 @@ impl StatsSink {
             Observation::PeerConnected { ip, .. } => {
                 entry.connections += 1;
                 if let Some(ip) = ip {
-                    entry.last_ip = Some(ip.to_string());
-                    if let Some(geo) = geo {
-                        entry.country = geo.country(*ip);
-                    }
+                    entry.locate(*ip, geo);
                 }
             }
+        });
+    }
+
+    pub fn record_address(&self, username: &str, ip: Ipv4Addr, geo: Option<&Geo>, timestamp: i64) {
+        self.update(username, timestamp, |entry| entry.locate(ip, geo));
+    }
+
+    pub fn forget_searches(&self, username: &str) {
+        if let Some(entry) = self.pending.lock().unwrap().get_mut(username) {
+            entry.searches = 0;
+            entry.searches_matched = 0;
         }
     }
 
-    pub fn drain(&self) -> HashMap<String, PeerActivity> {
-        std::mem::take(&mut *self.pending.lock().unwrap())
+    fn drain(&self) -> Vec<(String, PeerActivity)> {
+        let mut drained: Vec<_> = std::mem::take(&mut *self.pending.lock().unwrap())
+            .into_iter()
+            .collect();
+        drained.sort_by_cached_key(|(username, _)| username.to_lowercase());
+        drained
+    }
+
+    pub async fn flush(&self, pool: &MySqlPool) {
+        let _writing = self.writing.lock().await;
+        for batch in self.drain().chunks(FLUSH_ROWS) {
+            record_activity(pool, batch)
+                .await
+                .unwrap_or_else(|error| db::fatal(error));
+        }
     }
 }
 
 pub async fn flush_loop(app: Arc<App>) {
-    let mut interval = tokio::time::interval(Duration::from_secs(5));
+    let mut interval = tokio::time::interval(FLUSH_INTERVAL);
     loop {
         interval.tick().await;
-        let drained = app.stats.drain();
-        if drained.is_empty() {
-            continue;
-        }
-        let timestamp = now();
-        for (username, activity) in drained {
-            super::peer_history::flush_activity(&app.db, &username, &activity, timestamp)
-                .await
-                .unwrap_or_else(|error| db::fatal(error));
-        }
+        app.stats.flush(&app.db).await;
     }
 }
 
@@ -287,9 +326,63 @@ async fn stats_peers(
     if query.limit > PEERS_LIMIT_MAX {
         return api::limit_rejected(query.limit, PEERS_LIMIT_MAX);
     }
+    app.stats.flush(&app.db).await;
     Json(peers_seen(&app.db, query.limit).await).into_response()
 }
 
 async fn stats_verdicts(State(app): State<Arc<App>>) -> Json<serde_json::Value> {
     Json(verdict_users(&app.db).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn search(username: &str, matched: bool) -> Observation {
+        Observation::SearchSeen {
+            username: username.into(),
+            query: "query".into(),
+            matched,
+        }
+    }
+
+    #[test]
+    fn activity_adds_up_per_peer_until_it_is_drained() {
+        let sink = StatsSink::default();
+        sink.record(&search("zoe", true), None, 100);
+        sink.record(&search("Bob", false), None, 110);
+        sink.record(&search("zoe", false), None, 120);
+        sink.record_address("zoe", Ipv4Addr::new(1, 2, 3, 4), None, 130);
+
+        let drained = sink.drain();
+
+        let names: Vec<&str> = drained.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["Bob", "zoe"]);
+        let zoe = &drained[1].1;
+        assert_eq!((zoe.first_seen, zoe.last_seen), (100, 130));
+        assert_eq!((zoe.searches, zoe.searches_matched), (2, 1));
+        assert_eq!(zoe.last_ip.as_deref(), Some("1.2.3.4"));
+        assert!(sink.drain().is_empty());
+    }
+
+    #[test]
+    fn forgetting_searches_keeps_the_other_counters() {
+        let sink = StatsSink::default();
+        sink.record(&search("bob", true), None, 100);
+        sink.record(
+            &Observation::BrowseRequest {
+                username: "bob".into(),
+            },
+            None,
+            100,
+        );
+
+        sink.forget_searches("bob");
+        sink.forget_searches("nobody");
+
+        let drained = sink.drain();
+        assert_eq!(drained.len(), 1);
+        let bob = &drained[0].1;
+        assert_eq!((bob.searches, bob.searches_matched, bob.browses), (0, 0, 1));
+    }
 }

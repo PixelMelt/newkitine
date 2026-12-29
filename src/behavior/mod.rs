@@ -339,6 +339,7 @@ pub async fn message_received(app: &Arc<App>, username: &str) {
 async fn forgive(app: &Arc<App>, username: &str) {
     let _transition = app.behavior.transition.lock().await;
     let released = release(app, username);
+    app.stats.forget_searches(username);
     forgive_user(&app.db, username, released, now())
         .await
         .unwrap_or_else(|error| fatal(error));

@@ -1,20 +1,33 @@
-use sqlx::MySqlPool;
-use sqlx::Row;
+use sqlx::{MySql, MySqlPool, QueryBuilder, Row};
 
 use super::stats::PeerActivity;
 
-pub(super) async fn flush_activity(
+pub(super) async fn record_activity(
     pool: &MySqlPool,
-    username: &str,
-    activity: &PeerActivity,
-    timestamp: i64,
+    batch: &[(String, PeerActivity)],
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    QueryBuilder::<MySql>::new(
         "INSERT INTO users_seen
             (username, first_seen, last_seen, searches, searches_matched, queue_requests,
-             queue_rejected, browses, info_requests, folder_requests, connections, last_ip, country)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE
+             queue_rejected, browses, info_requests, folder_requests, connections, last_ip, country) ",
+    )
+    .push_values(batch, |mut row, (username, activity)| {
+        row.push_bind(username)
+            .push_bind(activity.first_seen)
+            .push_bind(activity.last_seen)
+            .push_bind(activity.searches)
+            .push_bind(activity.searches_matched)
+            .push_bind(activity.queue_requests)
+            .push_bind(activity.queue_rejected)
+            .push_bind(activity.browses)
+            .push_bind(activity.info_requests)
+            .push_bind(activity.folder_requests)
+            .push_bind(activity.connections)
+            .push_bind(&activity.last_ip)
+            .push_bind(&activity.country);
+    })
+    .push(
+        " ON DUPLICATE KEY UPDATE
             last_seen = GREATEST(last_seen, VALUES(last_seen)),
             searches = searches + VALUES(searches),
             searches_matched = searches_matched + VALUES(searches_matched),
@@ -27,23 +40,13 @@ pub(super) async fn flush_activity(
             last_ip = COALESCE(VALUES(last_ip), last_ip),
             country = COALESCE(VALUES(country), country)",
     )
-    .bind(username)
-    .bind(timestamp)
-    .bind(timestamp)
-    .bind(activity.searches)
-    .bind(activity.searches_matched)
-    .bind(activity.queue_requests)
-    .bind(activity.queue_rejected)
-    .bind(activity.browses)
-    .bind(activity.info_requests)
-    .bind(activity.folder_requests)
-    .bind(activity.connections)
-    .bind(&activity.last_ip)
-    .bind(&activity.country)
+    .build()
+    .persistent(false)
     .execute(pool)
     .await?;
     Ok(())
 }
+
 pub async fn record_user_shares(
     pool: &MySqlPool,
     username: &str,
@@ -66,29 +69,6 @@ pub async fn record_user_shares(
     .bind(files)
     .bind(folders)
     .bind(timestamp)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-pub(super) async fn record_address(
-    pool: &MySqlPool,
-    username: &str,
-    ip: &str,
-    country: Option<&str>,
-    timestamp: i64,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO users_seen (username, first_seen, last_seen, last_ip, country)
-         VALUES (?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE
-            last_ip = VALUES(last_ip),
-            country = COALESCE(VALUES(country), country)",
-    )
-    .bind(username)
-    .bind(timestamp)
-    .bind(timestamp)
-    .bind(ip)
-    .bind(country)
     .execute(pool)
     .await?;
     Ok(())

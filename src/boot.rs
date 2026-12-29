@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use soulseek::client::Client;
 use soulseek::client::ClientBootstrap;
+use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
 
 use super::behavior::{self, Behavior};
@@ -220,12 +221,18 @@ pub async fn run(config_path: PathBuf) {
     }
 
     let web_root = std::env::var("NEWKITINE_WEB_ROOT").unwrap_or_else(|_| "web/dist".into());
-    let router = api::router(app, &web_root);
+    let mut terminated = signal(SignalKind::terminate()).expect("install the SIGTERM handler");
+    let router = api::router(app.clone(), &web_root);
     let listener = tokio::net::TcpListener::bind(&web_bind)
         .await
         .unwrap_or_else(|error| panic!("cannot bind web interface on {web_bind}: {error}"));
     info!(%web_bind, "web interface listening");
     tokio::select! {
+        _ = terminated.recv() => {
+            app.stats.flush(&app.db).await;
+            info!("peer activity saved, shutting down");
+            std::process::exit(0);
+        }
         result = events_task => task_ended("client event loop", result),
         result = worker_task => task_ended("transfer worker", result),
         result = stats_task => task_ended("statistics flush loop", result),

@@ -378,6 +378,7 @@ async fn ban_user_ip(
     Path(username): Path<String>,
 ) -> Result<StatusCode, StatusCode> {
     let _mutation = app.list_mutation.lock().await;
+    app.stats.flush(&app.db).await;
     let ip = last_ip(&app.db, &username)
         .await
         .ok_or(StatusCode::NOT_FOUND)?;

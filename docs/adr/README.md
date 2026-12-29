@@ -63,3 +63,4 @@ The Soulseek library moved to [libsoulseek](https://github.com/PixelMelt/libsoul
 | [0051](0051-state-every-browser-must-agree-on-lives-on-the-server.md) | State every browser must agree on lives on the server | Accepted (refines ADR 0020 and ADR 0042) | No counterpart |
 | [0052](0052-the-settings-payload-names-the-webdav-server.md) | The settings payload names the WebDAV server | Accepted (refines ADR 0049) | No counterpart |
 | [0053](0053-newkitine-is-an-indexer-and-download-client-for-lidarr.md) | newkitine is an indexer and download client for Lidarr | Accepted (refines ADR 0040 and ADR 0046) | No counterpart |
+| [0054](0054-peer-activity-is-saved-in-batches.md) | Peer activity is saved in batches | Accepted | No counterpart: Nicotine+ keeps no history of the peers it sees |
